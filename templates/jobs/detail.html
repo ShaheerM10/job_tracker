@@ -1,265 +1,46 @@
 {% extends 'app_base.html' %}
-{% block title %}{{ app.job_title }} at {{ app.company }} — Trackr{% endblock %}
-{% block topbar_title %}Application Detail{% endblock %}
-{% block topbar_actions %}
-  <a href="{% url 'edit_application' app.pk %}" class="btn btn-outline btn-sm">Edit</a>
-  <a href="{% url 'delete_application' app.pk %}" class="btn btn-sm" style="background:var(--red-bg);color:var(--red);border:1px solid var(--red-bd);">Delete</a>
-{% endblock %}
-{% block extra_css %}
-<style>
-.detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; align-items: start; }
-@media(max-width:900px){ .detail-grid { grid-template-columns: 1fr; } }
-
-/* ── INFO CARD ─────────────────────────────────────── */
-.info-card {
-  background: white; border: 1px solid var(--border);
-  border-radius: 16px; overflow: hidden;
-  box-shadow: 0 2px 12px rgba(34,36,42,0.07);
-}
-
-/* Dark header with bigger logo */
-.info-header {
-  background: var(--black); padding: 2rem 2rem 1.75rem;
-  display: flex; align-items: center; gap: 1.5rem;
-  position: relative; overflow: hidden;
-}
-.info-header::before {
-  content: ''; position: absolute; inset: 0;
-  background-image: radial-gradient(circle, rgba(255,255,255,0.04) 1px, transparent 1px);
-  background-size: 22px 22px;
-}
-/* Bigger logo */
-.info-logo {
-  width: 76px; height: 76px; border-radius: 18px;
-  background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.15);
-  display: flex; align-items: center; justify-content: center;
-  flex-shrink: 0; overflow: hidden; position: relative; z-index: 1;
-  box-shadow: 0 4px 16px rgba(0,0,0,0.2);
-}
-.info-logo img { width: 56px; height: 56px; object-fit: contain; display: block; }
-.info-logo-fallback {
-  width: 56px; height: 56px; display: none; align-items: center; justify-content: center;
-  font-size: 1.8rem; font-weight: 700; color: white;
-}
-.info-header-text { position: relative; z-index: 1; }
-.info-header-text h1 {
-  font-size: 1.55rem; font-weight: 700; color: white;
-  letter-spacing: -0.02em; line-height: 1.1;
-}
-.info-header-text p { color: rgba(255,255,255,0.5); font-size: 0.9rem; margin-top: 5px; }
-
-/* Status banner */
-.status-banner {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 0.875rem 1.75rem; background: var(--grey4);
-  border-bottom: 1px solid var(--border);
-}
-.status-label {
-  font-size: 0.7rem; font-weight: 600; text-transform: uppercase;
-  letter-spacing: 0.1em; color: var(--muted);
-}
-
-/* Info rows */
-.info-body { padding: 0.5rem 1.75rem 1.5rem; }
-.info-row {
-  display: flex; align-items: flex-start; justify-content: space-between;
-  padding: 0.9rem 0; border-bottom: 1px solid var(--border); gap: 1rem;
-}
-.info-row:last-child { border-bottom: none; }
-.info-key {
-  font-size: 0.72rem; font-weight: 600; text-transform: uppercase;
-  letter-spacing: 0.08em; color: var(--muted); min-width: 110px; padding-top: 2px;
-}
-.info-val { font-size: 0.9rem; color: var(--text); font-weight: 500; text-align: right; }
-.info-val a { color: var(--black); text-decoration: underline; font-weight: 600; }
-.info-val a:hover { color: var(--grey1); }
-.info-val.description {
-  text-align: left; color: var(--text2); font-weight: 400;
-  line-height: 1.75; font-size: 0.85rem; white-space: pre-wrap;
-}
-
-/* ── RESUME CARD ─────────────────────────────────────── */
-.resume-card {
-  background: white; border: 1px solid var(--border);
-  border-radius: 16px; overflow: hidden;
-  box-shadow: 0 2px 12px rgba(34,36,42,0.07);
-  position: sticky; top: 70px;
-}
-.resume-header {
-  padding: 1rem 1.5rem; border-bottom: 1px solid var(--border);
-  display: flex; align-items: center; justify-content: space-between;
-  background: var(--grey4);
-}
-.resume-title {
-  font-size: 0.8rem; font-weight: 700; color: var(--black);
-  letter-spacing: 0.05em; text-transform: uppercase;
-}
-.resume-actions { display: flex; gap: 0.5rem; }
-.resume-frame { width: 100%; height: 75vh; border: none; display: block; }
-.no-resume { padding: 4rem 2rem; text-align: center; }
-.no-resume-icon {
-  width: 60px; height: 60px; background: var(--grey35); border-radius: 50%;
-  display: flex; align-items: center; justify-content: center;
-  margin: 0 auto 1rem; font-size: 1.5rem;
-}
-.no-resume p { color: var(--muted); font-size: 0.875rem; margin-bottom: 1rem; }
-
-/* Quick stats strip */
-.detail-stats {
-  display: flex; gap: 1rem; margin-bottom: 1.5rem; flex-wrap: wrap;
-}
-.detail-stat {
-  background: white; border: 1px solid var(--border);
-  border-radius: 12px; padding: 0.875rem 1.25rem;
-  display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 120px;
-  box-shadow: var(--shadow);
-}
-.detail-stat-label { font-size: 0.68rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
-.detail-stat-val { font-size: 1rem; font-weight: 700; color: var(--black); }
-
-/* Markdown-rendered description / notes */
-.prose-content { font-size: 0.875rem; color: var(--text2); line-height: 1.75; font-weight: 400; text-align: left; }
-.prose-content h1,.prose-content h2,.prose-content h3,.prose-content h4 {
-  font-size: 0.9rem; font-weight: 700; color: var(--black);
-  margin: 1.1rem 0 0.35rem; letter-spacing: -0.01em;
-}
-.prose-content h1 { font-size: 1rem; }
-.prose-content p { margin: 0.4rem 0; }
-.prose-content ul,.prose-content ol { padding-left: 1.4rem; margin: 0.4rem 0; }
-.prose-content li { margin: 0.2rem 0; }
-.prose-content strong { font-weight: 700; color: var(--black); }
-.prose-content em { font-style: italic; }
-.prose-content hr { border: none; border-top: 1px solid var(--border); margin: 0.8rem 0; }
-.prose-content a { color: var(--black); text-decoration: underline; }
-</style>
-{% endblock %}
+{% block title %}{{ app.job_title }} at {{ app.company }} | Trackr{% endblock %}
 {% block page_content %}
-
-<p class="text-xs text-muted mb-2">
-  <a href="{% url 'application_list' %}" style="color:var(--muted);text-decoration:none;">Applications</a>
-  / {{ app.company }} — {{ app.job_title }}
-</p>
-
-<!-- Quick stats strip -->
-<div class="detail-stats anim-fade-up">
-  <div class="detail-stat">
-    <span class="detail-stat-label">Applied</span>
-    <span class="detail-stat-val">{{ app.applied_date|date:"M j, Y" }}</span>
+<header class="cover s-{{ app.status }}">
+  <div class="cover-top">
+    {% include 'jobs/_logo.html' with company=app.company size='logo-lg' %}
+    <div><h1>{{ app.job_title }}</h1><p>{{ app.company }}{% if app.location %}, {{ app.location }}{% endif %}</p></div>
+    <div class="actions">{% if app.job_link %}<a href="{{ app.job_link }}" target="_blank" rel="noopener noreferrer" class="btn btn-main">Open posting</a>{% endif %}<a href="{% url 'edit_application' app.pk %}" class="btn">Edit</a><a href="{% url 'delete_application' app.pk %}" class="btn">Delete</a></div>
   </div>
-  <div class="detail-stat">
-    <span class="detail-stat-label">Status</span>
-    <span class="detail-stat-val"><span class="badge badge-{{ app.status }}">{{ app.get_status_display }}</span></span>
-  </div>
-  <div class="detail-stat">
-    <span class="detail-stat-label">Last Updated</span>
-    <span class="detail-stat-val">{{ app.updated_at|date:"M j, Y" }}</span>
-  </div>
-  {% if app.salary_range %}
-  <div class="detail-stat">
-    <span class="detail-stat-label">Salary</span>
-    <span class="detail-stat-val">{{ app.salary_range }}</span>
-  </div>
-  {% endif %}
-</div>
-
-<div class="detail-grid anim-fade-up d1">
-  <div class="info-card">
-    <div class="info-header">
-      <div class="info-logo">
-        <img src="{% url 'company_logo' app.company %}" alt="{{ app.company }}"
-          onerror="this.style.display='none';this.nextElementSibling.style.display='flex';">
-        <div class="info-logo-fallback">{{ app.company|first|upper }}</div>
-      </div>
-      <div class="info-header-text">
-        <h1>{{ app.job_title }}</h1>
-        <p>{{ app.company }}{% if app.location %} · {{ app.location }}{% endif %}</p>
-      </div>
-    </div>
-
-    <div class="info-body">
-      {% if app.location %}
-      <div class="info-row">
-        <span class="info-key">Location</span>
-        <span class="info-val">{{ app.location }}</span>
-      </div>
-      {% endif %}
-      {% if app.employment_type %}
-      <div class="info-row">
-        <span class="info-key">Type</span>
-        <span class="info-val">{{ app.get_employment_type_display }}</span>
-      </div>
-      {% endif %}
-      {% if app.job_link %}
-      <div class="info-row">
-        <span class="info-key">Job Link</span>
-        <span class="info-val"><a href="{{ app.job_link }}" target="_blank">View Posting ↗</a></span>
-      </div>
-      {% endif %}
-      {% if app.description %}
-      {{ app.description|json_script:"desc-raw" }}
-      <div class="info-row" style="flex-direction:column;gap:0.5rem;">
-        <span class="info-key">Description</span>
-        <div class="info-val prose-content" id="desc-content"></div>
-      </div>
-      {% endif %}
-      {% if app.notes %}
-      {{ app.notes|json_script:"notes-raw" }}
-      <div class="info-row" style="flex-direction:column;gap:0.5rem;">
-        <span class="info-key">Notes</span>
-        <div class="info-val prose-content" id="notes-content"></div>
-      </div>
-      {% endif %}
-    </div>
-  </div>
-
-  <div class="resume-card">
-    <div class="resume-header">
-      <span class="resume-title">Resume</span>
-      {% if app.resume %}
-      <div class="resume-actions">
-        <a href="{% url 'download_resume' app.pk %}" class="btn btn-coral btn-sm">↓ Download</a>
-      </div>
-      {% endif %}
-    </div>
-
-    {% if app.resume %}
-      {% with app.resume.name|lower as fname %}
-        {% if ".pdf" in fname %}
-          <iframe src="{% url 'serve_resume' app.pk %}" class="resume-frame" title="Resume" type="application/pdf"></iframe>
-        {% else %}
-          <div class="no-resume">
-            <div class="no-resume-icon">📎</div>
-            <p>{{ app.resume.name|slice:"8:" }}<br>Can't preview this file type in browser.</p>
-            <a href="{% url 'download_resume' app.pk %}" class="btn btn-coral btn-sm">↓ Download to view</a>
-          </div>
-        {% endif %}
-      {% endwith %}
-    {% else %}
-      <div class="no-resume">
-        <div class="no-resume-icon">📂</div>
-        <p>No resume uploaded for this application.</p>
-        <a href="{% url 'edit_application' app.pk %}" class="btn btn-outline btn-sm">Upload Resume</a>
-      </div>
-    {% endif %}
-  </div>
+  {% if app.status == 'rejected' or app.status == 'withdrawn' %}<p><b>{{ app.get_status_display }}</b></p>
+  {% else %}<ol class="steps">{% for s in stages %}<li class="{% if s.done %}done{% endif %}{% if s.now %} now{% endif %}" {% if s.now %}aria-current="step"{% endif %}>{{ s.label }}</li>{% endfor %}</ol>{% endif %}
+</header>
+<div class="split">
+  <section class="panel"><h2>Job description</h2>
+    {% if app.description %}{{ app.description|json_script:"desc-raw" }}<div class="prose" id="desc-content"></div>
+    {% else %}<p class="muted" style="margin-top:10px">Nothing saved. <a href="{% url 'edit_application' app.pk %}">Paste it in</a> so you still have it when the posting closes.</p>{% endif %}</section>
+  <aside class="stack">
+    <section class="panel note"><h2>Your notes</h2>{% if app.notes %}{{ app.notes|json_script:"notes-raw" }}<div class="prose" id="notes-content"></div>{% else %}<p style="margin-top:10px"><a href="{% url 'edit_application' app.pk %}">Add a note</a> about the recruiter, dates or questions to ask.</p>{% endif %}</section>
+    <section class="panel"><dl class="facts">
+      <dt>Applied</dt><dd>{{ app.applied_date|date:"M j, Y" }}</dd>
+      {% if app.salary_range %}<dt>Salary</dt><dd>{{ app.salary_range }}</dd>{% endif %}
+      {% if app.employment_type %}<dt>Job type</dt><dd>{{ app.get_employment_type_display }}</dd>{% endif %}
+      <dt>Resume you sent</dt><dd>{% if app.resume %}<a href="{% url 'view_resume' app.pk %}">View</a> or <a href="{% url 'download_resume' app.pk %}">download</a>{% else %}None yet{% endif %}
+        <form method="post" action="{% url 'replace_resume' app.pk %}" enctype="multipart/form-data" class="swap">{% csrf_token %}
+          <label class="btn btn-sm">{% if app.resume %}Replace it{% else %}Add resume{% endif %}<input type="file" name="resume" class="sr" accept=".pdf,.doc,.docx" onchange="if (this.files.length) this.form.submit()"></label></form></dd>
+      <dt>Last changed</dt><dd>{{ app.updated_at|date:"M j, Y" }}</dd></dl></section>
+  </aside>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/9.1.6/marked.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
 <script>
-marked.setOptions({ breaks: true, gfm: true });
-
-function renderFromJsonScript(scriptId, targetId) {
-  var scriptEl = document.getElementById(scriptId);
-  var targetEl = document.getElementById(targetId);
-  if (!scriptEl || !targetEl) return;
-  var text = JSON.parse(scriptEl.textContent || 'null');
-  if (!text || !text.trim()) { targetEl.style.display = 'none'; return; }
-  targetEl.innerHTML = marked.parse(text);
-}
-
-document.addEventListener('DOMContentLoaded', function() {
-  renderFromJsonScript('desc-raw',   'desc-content');
-  renderFromJsonScript('notes-raw',  'notes-content');
+// Descriptions come from other websites, so clean the HTML before showing it.
+['notes', 'desc'].forEach(function(name) {
+  var raw = document.getElementById(name + '-raw');
+  if (!raw) return;
+  var text = JSON.parse(raw.textContent), target = document.getElementById(name + '-content');
+  if (window.marked && window.DOMPurify) {
+    target.innerHTML = DOMPurify.sanitize(marked.parse(text, { breaks: true, gfm: true }));
+  } else {
+    target.style.whiteSpace = 'pre-wrap';
+    target.textContent = text;
+  }
 });
 </script>
 {% endblock %}

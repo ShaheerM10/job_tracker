@@ -1,419 +1,108 @@
 {% extends 'app_base.html' %}
-{% block title %}Dashboard — Trackr{% endblock %}
-{% block topbar_title %}Dashboard{% endblock %}
-{% block topbar_actions %}<a href="{% url 'add_application' %}" class="btn btn-coral btn-sm">+ New Application</a>{% endblock %}
-{% block extra_css %}
-<style>
-/* ── DASHBOARD LAYOUT ─────────────────────────────── */
-.dash-top {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 1.25rem;
-  margin-bottom: 1.25rem;
-}
-@media (max-width: 1000px) { .dash-top { grid-template-columns: 1fr; } }
-
-/* ── KPI GRID (4 cards, 2×2) ─────────────────────── */
-.kpi-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 1rem;
-}
-.kpi-card {
-  background: white;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 1.4rem 1.5rem 1.2rem;
-  box-shadow: 0 1px 4px rgba(34,36,42,0.05);
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  transition: box-shadow 0.2s, transform 0.2s;
-}
-.kpi-card:hover { box-shadow: 0 4px 18px rgba(34,36,42,0.09); transform: translateY(-1px); }
-.kpi-label {
-  font-size: 0.72rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--muted);
-}
-.kpi-num {
-  font-size: 2.6rem;
-  font-weight: 700;
-  letter-spacing: -0.04em;
-  line-height: 1;
-  color: var(--black);
-}
-.kpi-sub {
-  font-size: 0.72rem;
-  color: var(--muted);
-  margin-top: auto;
-  padding-top: 0.4rem;
-}
-.kpi-dot {
-  width: 8px; height: 8px; border-radius: 50%;
-  display: inline-block; margin-right: 6px;
-  flex-shrink: 0;
-}
-/* Card accent colours */
-.kpi-card.accent-applied  { border-top: 3px solid rgba(37,197,250,0.6); }
-.kpi-card.accent-progress { border-top: 3px solid rgb(227,255,143); }
-.kpi-card.accent-offers   { border-top: 3px solid rgb(34,36,42); }
-.kpi-card.accent-rejected { border-top: 3px solid rgba(220,38,38,0.5); }
-
-/* ── RIGHT COLUMN ────────────────────────────────── */
-.right-col {
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-}
-
-/* Total applications big card */
-.total-card {
-  background: var(--black);
-  border-radius: 16px;
-  padding: 1.5rem;
-  color: white;
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  box-shadow: 0 4px 20px rgba(34,36,42,0.15);
-}
-.total-card-label {
-  font-size: 0.72rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: rgba(255,255,255,0.45);
-}
-.total-card-num {
-  font-size: 3.2rem;
-  font-weight: 700;
-  letter-spacing: -0.05em;
-  line-height: 1;
-  color: var(--primary);
-}
-.total-card-sub {
-  font-size: 0.78rem;
-  color: rgba(255,255,255,0.4);
-}
-.growth-pill {
-  display: inline-flex; align-items: center; gap: 4px;
-  font-size: 0.72rem; font-weight: 600;
-  background: rgba(227,255,143,0.15);
-  color: var(--primary);
-  border: 1px solid rgba(227,255,143,0.25);
-  padding: 3px 10px; border-radius: 999px;
-  align-self: flex-start;
-}
-.growth-pill.down { background: rgba(220,38,38,0.1); color: #f87171; border-color: rgba(220,38,38,0.2); }
-
-/* Top Companies card */
-.companies-card {
-  background: white;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 1.25rem 1.5rem;
-  box-shadow: 0 1px 4px rgba(34,36,42,0.05);
-  flex: 1;
-}
-.section-title {
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: var(--black);
-  margin-bottom: 1rem;
-  letter-spacing: -0.01em;
-}
-.company-row {
-  display: flex; align-items: center; gap: 0.75rem;
-  padding: 0.5rem 0;
-  border-bottom: 1px solid var(--border);
-}
-.company-row:last-child { border-bottom: none; }
-.company-logo {
-  width: 30px; height: 30px; border-radius: 8px;
-  background: var(--grey35); border: 1px solid var(--border);
-  display: flex; align-items: center; justify-content: center;
-  overflow: hidden; flex-shrink: 0;
-}
-.company-logo img { width: 22px; height: 22px; object-fit: contain; }
-.company-logo-fb {
-  font-size: 0.68rem; font-weight: 700; color: var(--black);
-  display: none; align-items: center; justify-content: center;
-  width: 22px; height: 22px;
-}
-.company-name {
-  font-size: 0.825rem; font-weight: 500; color: var(--black);
-  flex: 1; min-width: 0;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.company-bar-wrap {
-  flex: 1; height: 5px; background: var(--grey35);
-  border-radius: 99px; overflow: hidden; max-width: 80px;
-}
-.company-bar { height: 100%; border-radius: 99px; background: var(--black); }
-.company-count {
-  font-size: 0.78rem; font-weight: 600; color: var(--black);
-  min-width: 16px; text-align: right;
-}
-.company-empty {
-  font-size: 0.8rem; color: var(--muted);
-  text-align: center; padding: 1rem 0;
-}
-
-/* ── BOTTOM CHART ─────────────────────────────────── */
-.chart-card {
-  background: white;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 1.4rem 1.5rem 1.25rem;
-  box-shadow: 0 1px 4px rgba(34,36,42,0.05);
-  margin-bottom: 1.25rem;
-}
-.chart-head {
-  display: flex; align-items: center; justify-content: space-between;
-  margin-bottom: 1.25rem;
-}
-.chart-card-body { position: relative; height: 220px; }
-
-/* Toggle pills */
-.toggle-pills {
-  display: inline-flex; gap: 2px;
-  background: var(--grey4); border: 1px solid var(--border);
-  border-radius: 9px; padding: 3px;
-}
-.toggle-pill {
-  border: none; background: none;
-  padding: 4px 13px; border-radius: 6px;
-  font-family: 'Montserrat', var(--font-body); font-size: 0.7rem; font-weight: 600;
-  color: var(--muted); cursor: pointer;
-  transition: all 0.15s;
-  white-space: nowrap;
-}
-.toggle-pill:hover { color: var(--black); }
-.toggle-pill.active { background: var(--black); color: white; }
-
-/* ── RECENT TABLE ─────────────────────────────────── */
-.recent-card {
-  background: white; border: 1px solid var(--border); border-radius: 16px;
-  overflow: hidden;
-}
-.recent-head {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 1rem 1.5rem; border-bottom: 1px solid var(--border);
-}
-.recent-head-title { font-size: 0.875rem; font-weight: 600; color: var(--black); }
-.app-row {
-  display: grid;
-  grid-template-columns: 1fr 130px 140px 60px;
-  align-items: center;
-  padding: 0.875rem 1.5rem;
-  border-bottom: 1px solid var(--border);
-  gap: 1rem;
-  transition: background 0.1s;
-}
-.app-row:last-child { border-bottom: none; }
-.app-row:hover { background: var(--grey4); }
-.app-co-cell { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.app-co-logo {
-  width: 34px; height: 34px; border-radius: 8px; overflow: hidden;
-  flex-shrink: 0; background: var(--grey35);
-  display: flex; align-items: center; justify-content: center;
-  border: 1px solid var(--border);
-}
-.app-co-logo img { width: 26px; height: 26px; object-fit: contain; display: block; }
-.app-co-fallback {
-  width: 26px; height: 26px; display: none; align-items: center; justify-content: center;
-  font-size: 0.7rem; font-weight: 700; color: var(--black);
-}
-.app-co-name { font-size: 0.72rem; color: var(--muted); }
-.app-role {
-  font-size: 0.875rem; font-weight: 500; color: var(--black);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.app-date-cell { font-size: 0.78rem; color: var(--muted); }
-.app-edit { font-size: 0.78rem; color: var(--muted); text-decoration: none; }
-.app-edit:hover { color: var(--black); }
-.empty-state { padding: 3rem; text-align: center; }
-.empty-state p { font-size: 0.875rem; color: var(--muted); margin-bottom: 1rem; }
-</style>
-{% endblock %}
+{% block title %}Dashboard | Trackr{% endblock %}
 {% block page_content %}
-
-<div class="dash-top">
-  <!-- Left: 4 KPI cards in 2×2 grid -->
-  <div class="kpi-grid">
-    <div class="kpi-card accent-applied anim-fade-up">
-      <div class="kpi-label">Applied</div>
-      <div class="kpi-num">{{ applied_count }}</div>
-      <div class="kpi-sub">Total submitted</div>
-    </div>
-    <div class="kpi-card accent-progress anim-fade-up d1">
-      <div class="kpi-label">In Progress</div>
-      <div class="kpi-num">{{ active_count }}</div>
-      <div class="kpi-sub">Screening · Interview · Technical</div>
-    </div>
-    <div class="kpi-card accent-offers anim-fade-up d2">
-      <div class="kpi-label">Offers</div>
-      <div class="kpi-num">{{ offer_count }}</div>
-      <div class="kpi-sub">Offer · Accepted</div>
-    </div>
-    <div class="kpi-card accent-rejected anim-fade-up d3">
-      <div class="kpi-label">Rejected</div>
-      <div class="kpi-num">{{ rejected_count }}</div>
-      <div class="kpi-sub">{{ response_rate }}% response rate</div>
-    </div>
-  </div>
-
-  <!-- Right: Total card + Top Companies -->
-  <div class="right-col anim-fade-up d1">
-    <div class="total-card">
-      <div class="total-card-label">Total Applications</div>
-      <div class="total-card-num">{{ total }}</div>
-      <div class="total-card-sub">Last 7 days: {{ last7_count }}</div>
-      <span class="growth-pill {% if growth_pct < 0 %}down{% endif %}">
-        {% if growth_pct >= 0 %}↑{% else %}↓{% endif %} {{ growth_pct }}% vs prior week
-      </span>
-    </div>
-
-    <div class="companies-card">
-      <div class="section-title">Top Companies</div>
-      {% if top_companies %}
-        {% for co in top_companies %}
-        <div class="company-row">
-          <div class="company-logo">
-            <img src="{% url 'company_logo' co.company %}" alt=""
-              onerror="this.style.display='none';this.nextElementSibling.style.display='flex';">
-            <div class="company-logo-fb">{{ co.company|first|upper }}</div>
-          </div>
-          <div class="company-name">{{ co.company }}</div>
-          <div class="company-bar-wrap">
-            <div class="company-bar" style="width:{% widthratio co.count top_companies.0.count 100 %}%"></div>
-          </div>
-          <div class="company-count">{{ co.count }}</div>
-        </div>
-        {% endfor %}
-      {% else %}
-        <div class="company-empty">No applications yet</div>
-      {% endif %}
-    </div>
-  </div>
+<div class="page-head">
+  <div><h1>{{ greeting }}{% if user.first_name %}, {{ user.first_name }}{% endif %}</h1>
+  <p>{% if not total %}Let's get your job search moving.{% elif offer_count %}You have {{ offer_count }} offer{{ offer_count|pluralize }} and {{ active_count }} more in progress.{% elif active_count %}{{ active_count }} of your {{ total }} applications {{ active_count|pluralize:"is,are" }} moving.{% else %}{{ total }} application{{ total|pluralize }} out there. Replies often take a week or two.{% endif %}</p></div>
+  <a href="{% url 'find_jobs' %}" class="btn btn-main"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>Find jobs</a>
 </div>
-
-<!-- Bottom: Full-width bar chart -->
-<div class="chart-card anim-fade-up d2">
-  <div class="chart-head">
-    <span style="font-size:0.82rem;font-weight:600;color:var(--black);">Applications</span>
-    <div class="toggle-pills">
-      <button type="button" class="toggle-pill" data-scale="day">Day</button>
-      <button type="button" class="toggle-pill" data-scale="week">Week</button>
-      <button type="button" class="toggle-pill active" data-scale="month">Month</button>
-      <button type="button" class="toggle-pill" data-scale="year">Year</button>
-    </div>
-  </div>
-  <div class="chart-card-body"><canvas id="monthlyChart"></canvas></div>
+{% if not total %}
+<div class="panel empty"><h2>Your board is empty</h2><p>Search for a job to apply to, or add one you've already sent.</p>
+  <div class="actions"><a href="{% url 'find_jobs' %}" class="btn btn-main">Find jobs</a><a href="{% url 'add_application' %}" class="btn">Add application</a></div></div>
+{% else %}
+{% csrf_token %}
+<div class="tiles">
+  <section class="tile tile-rate"><div><h2>Reply rate</h2><p>{{ responded_count }} of {{ total }} applications got past the first step.</p></div>
+    <div class="ring" style="--v:{{ response_rate }}">{{ response_rate }}%</div></section>
+  <section class="tile tile-week"><h2>Sent in the last 7 days</h2>
+    <div class="tile-week-in"><span class="tile-num">{{ last7_count }}</span>
+      <div class="bars" aria-hidden="true">{% for d in week %}<span {% if not d.count %}class="none"{% endif %}><i style="height:{{ d.height }}%"></i>{{ d.day }}</span>{% endfor %}</div></div></section>
+  <section class="tile tile-chase"><h2>Time to follow up</h2>
+    {% if quiet %}<div class="chase">{% for q in quiet %}<a href="{% url 'application_detail' q.app.pk %}">{% include 'jobs/_logo.html' with company=q.app.company size='logo-sm' %}<div><b>{{ q.app.company }}</b><span>No reply in {{ q.days }} days</span></div></a>{% endfor %}</div>
+    {% else %}<p style="margin-top:10px">Nobody has kept you waiting more than two weeks.</p>{% endif %}</section>
 </div>
-
-<!-- Recent applications -->
-<div class="recent-card anim-fade-up d3">
-  <div class="recent-head">
-    <span class="recent-head-title">Recent Applications</span>
-    <a href="{% url 'application_list' %}" class="btn btn-outline btn-xs">View All →</a>
-  </div>
-  {% if recent %}
-  {% for app in recent %}
-  <div class="app-row">
-    <div class="app-co-cell">
-      <div class="app-co-logo">
-        <img src="{% url 'company_logo' app.company %}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';">
-        <div class="app-co-fallback">{{ app.company|first|upper }}</div>
-      </div>
-      <div style="min-width:0;">
-        <div class="app-co-name">{{ app.company }}</div>
-        <div class="app-role">{{ app.job_title }}</div>
-      </div>
-    </div>
-    <div class="app-date-cell">{{ app.applied_date|date:"M d, Y" }}</div>
-    <div><span class="badge badge-{{ app.status }}">{{ app.get_status_display }}</span></div>
-    <div><a href="{% url 'edit_application' app.pk %}" class="app-edit">Edit</a></div>
-  </div>
+<div class="board">
+  {% for c in board %}
+  <section class="col s-{{ c.value }}" data-status="{{ c.value }}" aria-label="{{ c.label }}">
+    <div class="col-head"><span>{{ c.label }}</span><span>{{ c.count }}</span></div>
+    {% for a in c.apps %}
+    <a class="deal" href="{% url 'application_detail' a.app.pk %}" draggable="true" data-pk="{{ a.app.pk }}">
+      <span class="deal-top">{% include 'jobs/_logo.html' with company=a.app.company size='logo-sm' %}<span>{{ a.app.company }}</span></span>
+      <b>{{ a.app.job_title }}</b><small>{% if a.app.status == 'accepted' %}Accepted{% elif a.days == 0 %}Applied today{% else %}Applied {{ a.days }} day{{ a.days|pluralize }} ago{% endif %}</small>
+    </a>
+    {% empty %}<p class="col-none">Drag one here when you get this far</p>{% endfor %}
+    {% if c.more %}<a class="col-more" href="{% url 'application_list' %}?status={{ c.value }}">{{ c.more }} more</a>{% endif %}
+  </section>
   {% endfor %}
-  {% else %}
-  <div class="empty-state">
-    <p>No applications yet — start tracking your job search.</p>
-    <a href="{% url 'add_application' %}" class="btn btn-coral btn-sm">Add Your First</a>
-  </div>
-  {% endif %}
 </div>
-
+{% if closed_count %}<p class="muted" style="margin-top:14px">Not shown: {% if rejected_count %}<a href="{% url 'application_list' %}?status=rejected">{{ rejected_count }} rejected</a>{% endif %}{% if rejected_count and withdrawn_count %} and {% endif %}{% if withdrawn_count %}<a href="{% url 'application_list' %}?status=withdrawn">{{ withdrawn_count }} withdrawn</a>{% endif %}</p>{% endif %}
+<section class="section panel">
+  <div class="panel-head"><h2>Applications sent</h2>
+    <div class="seg" role="group" aria-label="Group by"><button type="button" data-scale="day" class="active" aria-pressed="true">Day</button><button type="button" data-scale="week" aria-pressed="false">Week</button><button type="button" data-scale="month" aria-pressed="false">Month</button><button type="button" data-scale="year" aria-pressed="false">Year</button></div></div>
+  <div class="chart"><canvas id="sentChart" role="img" aria-label="Bar chart of applications sent over time"></canvas></div>
+</section>
+<div class="notice" id="notice" role="status"></div>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <script>
-const tc = 'rgb(140, 148, 156)';
-const gc = 'rgba(34, 36, 42, 0.06)';
-
 const scaleData = {
   day:   { labels: {{ daily_labels|safe }},   data: {{ daily_data|safe }} },
   week:  { labels: {{ weekly_labels|safe }},  data: {{ weekly_data|safe }} },
   month: { labels: {{ monthly_labels|safe }}, data: {{ monthly_data|safe }} },
   year:  { labels: {{ yearly_labels|safe }},  data: {{ yearly_data|safe }} },
 };
-
-const chartCtx = document.getElementById('monthlyChart');
-let barChart = null;
-
-function renderBar(scale) {
+let chart = null;
+function draw(scale) {
   const { labels, data } = scaleData[scale];
-  if (barChart) barChart.destroy();
-  barChart = new Chart(chartCtx, {
+  if (chart) chart.destroy();
+  Chart.defaults.font.family = 'Figtree, sans-serif';
+  Chart.defaults.font.size = 13;
+  Chart.defaults.color = '#5A645F';
+  chart = new Chart(document.getElementById('sentChart'), {
     type: 'bar',
-    data: {
-      labels,
-      datasets: [{
-        data,
-        backgroundColor: 'rgb(34, 36, 42)',
-        borderRadius: 8,
-        borderSkipped: false,
-        hoverBackgroundColor: '#1a1c21',
-        barThickness: 'flex',
-        maxBarThickness: 56,
-      }]
-    },
+    data: { labels, datasets: [{ data, backgroundColor: '#1D4B3C', hoverBackgroundColor: '#14352A', borderRadius: 4, maxBarThickness: 44 }] },
     options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      plugins: {
-        legend: { display: false },
-        tooltip: {
-          backgroundColor: 'rgba(0,0,0,0.85)',
-          titleFont: { size: 12 },
-          bodyFont: { size: 12 },
-        }
-      },
+      responsive: true, maintainAspectRatio: false, animation: false,
+      plugins: { legend: { display: false }, tooltip: { backgroundColor: '#14352A', displayColors: false, cornerRadius: 6, padding: 10 } },
       scales: {
-        x: {
-          ticks: { color: tc, font: { size: 11 }, maxRotation: 0, autoSkip: true, maxTicksLimit: 10 },
-          grid: { display: false },
-          border: { display: false }
-        },
-        y: {
-          ticks: { color: tc, font: { size: 11 }, stepSize: 1 },
-          grid: { color: gc },
-          border: { display: false },
-          beginAtZero: true
-        }
+        x: { ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 8 }, grid: { display: false }, border: { display: false } },
+        y: { ticks: { precision: 0, maxTicksLimit: 5 }, grid: { color: '#E6EAE7' }, border: { display: false }, beginAtZero: true }
       }
     }
   });
 }
+document.fonts.ready.then(() => draw('day'));
+document.querySelectorAll('[data-scale]').forEach(btn => btn.addEventListener('click', () => {
+  document.querySelectorAll('[data-scale]').forEach(b => { b.classList.toggle('active', b === btn); b.setAttribute('aria-pressed', b === btn); });
+  draw(btn.dataset.scale);
+}));
 
-renderBar('month');
-
-document.querySelectorAll('.toggle-pill[data-scale]').forEach(btn => {
-  btn.addEventListener('click', function() {
-    document.querySelectorAll('.toggle-pill[data-scale]').forEach(b => b.classList.remove('active'));
-    this.classList.add('active');
-    renderBar(this.dataset.scale);
+// Drag a card to another column to change its status.
+const token = document.querySelector('[name=csrfmiddlewaretoken]').value;
+let dragged = null;
+document.querySelectorAll('.deal').forEach(card => {
+  card.addEventListener('dragstart', e => { dragged = card; card.classList.add('drag'); e.dataTransfer.effectAllowed = 'move'; });
+  card.addEventListener('dragend', () => { card.classList.remove('drag'); });
+});
+document.querySelectorAll('.col').forEach(col => {
+  col.addEventListener('dragover', e => { if (dragged) { e.preventDefault(); col.classList.add('over'); } });
+  col.addEventListener('dragleave', e => { if (!col.contains(e.relatedTarget)) col.classList.remove('over'); });
+  col.addEventListener('drop', async e => {
+    e.preventDefault(); col.classList.remove('over');
+    const card = dragged; dragged = null;
+    if (!card || card.closest('.col') === col) return;
+    try {
+      const res = await fetch('/applications/' + card.dataset.pk + '/status/', {
+        method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest', 'X-CSRFToken': token },
+        body: new URLSearchParams({ status: col.dataset.status })
+      });
+      if (!(await res.json()).ok) throw new Error();
+      location.reload();
+    } catch (err) {
+      const n = document.createElement('div'); n.className = 'error'; n.textContent = 'Not moved. Check your connection and try again.';
+      document.getElementById('notice').replaceChildren(n); setTimeout(() => n.remove(), 3500);
+    }
   });
 });
 </script>
+{% endif %}
 {% endblock %}

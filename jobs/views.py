@@ -1,16 +1,23 @@
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth import logout
+from django.contrib import messages
+from django.core.cache import cache
+from django.core.files import File
 from django.core.paginator import Paginator
 from django.db.models import Count, Q
 from django.db.models.functions import TruncMonth
 from django.utils import timezone
-from django.http import FileResponse, Http404
+from django.http import FileResponse, Http404, JsonResponse
 from datetime import timedelta
+import hashlib
 import os
 import json
-from .models import JobApplication
+from .models import BoardJob, JobApplication, Resume, TailoredResume
 from .forms import JobApplicationForm
+from . import ats_check, boards, company_size, job_search, resume_match
+from .apply_links import clean_link
+from django.views.decorators.http import require_POST
 from zoneinfo import ZoneInfo
 import django.utils.timezone as dj_tz
 
@@ -134,25 +141,40 @@ def dashboard(request):
     else:
         growth_pct = 0
 
-    recent = apps[:5]
     response_rate = 0
     if total > 0:
         responded = sum(status_counts.get(s, 0) for s in responded_statuses)
         response_rate = round((responded / total) * 100)
 
-    # Top companies by application count
-    top_companies_qs = (
-        apps.values('company')
-        .annotate(count=Count('id'))
-        .order_by('-count')[:5]
-    )
-    top_companies = list(top_companies_qs)
+    def aged(app):
+        return {'app': app, 'days': max((today - app.applied_date).days, 0)}
+
+    # The board: one column per stage, newest first. Accepted jobs sit with offers.
+    labels = dict(JobApplication.STATUS_CHOICES)
+    board = []
+    for stage in ('applied', 'screening', 'interview', 'technical', 'offer'):
+        statuses = ['offer', 'accepted'] if stage == 'offer' else [stage]
+        count = sum(status_counts.get(s, 0) for s in statuses)
+        cards = apps.filter(status__in=statuses).order_by('-applied_date', '-id')[:4]
+        board.append({'value': stage, 'label': labels[stage], 'count': count,
+                      'apps': [aged(a) for a in cards], 'more': max(count - 4, 0)})
+    quiet = [aged(a) for a in apps.filter(status='applied', applied_date__lte=today - timedelta(days=14))
+             .order_by('-applied_date')[:2]]
+    last_week = [(today - timedelta(days=i), daily_map.get(today - timedelta(days=i), 0)) for i in range(6, -1, -1)]
+    busiest = max(count for _, count in last_week) or 1
+    hour = timezone.localtime().hour
 
     context = {
         'apps': apps,
         'total': total,
         'status_counts': status_counts,
-        'recent': recent,
+        'greeting': 'Good morning' if hour < 12 else 'Good afternoon' if hour < 18 else 'Good evening',
+        'board': board,
+        'quiet': quiet,
+        'week': [{'day': d.strftime('%a')[0], 'count': n, 'height': round(n / busiest * 70)} for d, n in last_week],
+        'responded_count': sum(status_counts.get(s, 0) for s in responded_statuses),
+        'withdrawn_count': status_counts.get('withdrawn', 0),
+        'closed_count': status_counts.get('withdrawn', 0) + status_counts.get('rejected', 0),
         'response_rate': response_rate,
         'daily_labels': json.dumps(daily_labels),
         'daily_data': json.dumps(daily_data),
@@ -171,7 +193,6 @@ def dashboard(request):
         'offer_count': status_counts.get('offer', 0) + status_counts.get('accepted', 0),
         'rejected_count': status_counts.get('rejected', 0),
         'applied_count': status_counts.get('applied', 0),
-        'top_companies': top_companies,
     }
     return render(request, 'jobs/dashboard.html', context)
 
@@ -212,6 +233,239 @@ def application_list(request):
 
 
 @login_required
+def find_jobs(request):
+    boards.collect_in_background()
+    links = JobApplication.objects.filter(user=request.user).exclude(job_link=None).exclude(job_link='')
+    return render(request, 'jobs/find.html', {
+        'countries': job_search.COUNTRIES,
+        'dates': job_search.DATES,
+        'types': job_search.TYPES,
+        'levels': job_search.LEVELS,
+        'resume': Resume.objects.filter(user=request.user).first(),
+        'small_below': company_size.SMALL_BELOW,
+        'large_from': company_size.LARGE_FROM,
+        'tracked_links': [clean_link(link) for link in links.values_list('job_link', flat=True)],
+    })
+
+
+@login_required
+def find_jobs_search(request):
+    try:
+        resume = Resume.objects.filter(user=request.user).first()
+        return JsonResponse(job_search.search(request.GET, request.user.pk, timezone.localdate(), resume))
+    except job_search.JobSearchError as e:
+        return JsonResponse({'error': str(e)}, status=502)
+
+
+def _job_key(link, job_id=''):
+    """Identifies a job by its apply link, so the Chrome extension can find the same one."""
+    value = clean_link(link) or str(job_id or '').strip()
+    return hashlib.sha256(value.encode()).hexdigest() if value else ''
+
+
+def _attach_resume(app, source):
+    """Copy a stored resume onto an application, so changing it later doesn't change this one."""
+    if not source or not source.file:
+        return False
+    try:
+        with source.file.open('rb') as f:
+            app.resume.save(source.filename, File(f))
+    except OSError:  # the file is gone from the server
+        return False
+    return True
+
+
+def _resume_json(resume):
+    return {'filename': resume.filename, 'years': resume.years, 'file': bool(resume.file)}
+
+
+@login_required
+def find_jobs_progress(request):
+    return JsonResponse(boards.progress())
+
+
+@login_required
+def find_jobs_posting(request, pk):
+    """The full posting for a collected job whose list came without one."""
+    job = get_object_or_404(BoardJob.objects.select_related('board'), pk=pk)
+    if not boards.load_posting(job):
+        return JsonResponse({'error': "The description couldn't be loaded. Open the posting to read it."})
+    return JsonResponse({'job': boards.details(job, timezone.localdate())})
+
+
+@login_required
+@require_POST
+def find_jobs_resume(request):
+    """Upload, remove, or correct the years on the resume used for match scores."""
+    action = request.POST.get('action')
+    if action == 'remove':
+        for old in Resume.objects.filter(user=request.user):
+            old.file.delete(save=False)
+            old.delete()
+        return JsonResponse({'resume': None})
+    if action == 'years':
+        resume = get_object_or_404(Resume, user=request.user)
+        try:
+            years = float(request.POST.get('years', ''))
+        except ValueError:
+            years = -1
+        if not 0 <= years <= 60:
+            return JsonResponse({'error': 'Enter years of experience from 0 to 60.'}, status=400)
+        resume.years = years
+        resume.save()
+    else:
+        upload = request.FILES.get('resume')
+        if not upload:
+            return JsonResponse({'error': 'Choose a resume file.'}, status=400)
+        try:
+            if upload.size > resume_match.MAX_BYTES:
+                raise resume_match.ResumeError('Use a file under 5 MB.')
+            text = resume_match.extract_text(upload.name, upload.read())
+        except resume_match.ResumeError as e:
+            return JsonResponse({'error': str(e)}, status=400)
+        resume, _ = Resume.objects.update_or_create(user=request.user, defaults={
+            'filename': upload.name[:200], 'text': text, 'years': resume_match.estimate_years(text)})
+        resume.file.delete(save=False)
+        upload.seek(0)
+        resume.file.save(upload.name, upload)
+    return JsonResponse({'resume': _resume_json(resume)})
+
+
+def _posted_list(request, key):
+    try:
+        items = json.loads(request.body)[key]
+    except (ValueError, KeyError, TypeError):
+        return []
+    return [i for i in items[:1000] if isinstance(i, dict)] if isinstance(items, list) else []
+
+
+AI_CHECKS_PER_DAY = 30
+
+
+@login_required
+@require_POST
+def find_jobs_ats(request):
+    """Score the resume for one job with AI, using the tailored resume if there is one."""
+    try:
+        job = json.loads(request.body)
+    except ValueError:
+        job = None
+    description = str(job.get('description') or '').strip() if isinstance(job, dict) else ''
+    if not description:
+        return JsonResponse({'error': 'This posting has no description to check against.'}, status=400)
+    resume = (TailoredResume.objects.filter(user=request.user, job_key=_job_key(job.get('link'), job.get('id'))).first()
+              or Resume.objects.filter(user=request.user).first())
+    if not resume:
+        return JsonResponse({'error': 'Add your resume first.'}, status=400)
+    title, company = str(job.get('title') or '')[:200], str(job.get('company') or '')[:200]
+    key = 'ats:' + hashlib.sha256('\0'.join([resume.text, title, company, description]).encode()).hexdigest()
+    result = cache.get(key)
+    if result is None:
+        used = f'ats-count:{request.user.pk}:{timezone.localdate()}'
+        cache.add(used, 0, 60 * 60 * 24)
+        if cache.get(used, 0) >= AI_CHECKS_PER_DAY:
+            return JsonResponse({'error': f'You have used your {AI_CHECKS_PER_DAY} AI checks for today.'}, status=429)
+        try:
+            result = ats_check.check(resume.text, title, company, description)
+        except ats_check.AtsError as e:
+            return JsonResponse({'error': str(e)}, status=502)
+        cache.set(used, cache.get(used, 0) + 1, 60 * 60 * 24)
+        cache.set(key, result, 60 * 60 * 24 * 7)
+    return JsonResponse({'ats': {**result, 'filename': resume.filename}})
+
+
+def _tailored_json(tailored, needs):
+    # Years worked don't change with the wording, so trust the figure on the current resume.
+    current = Resume.objects.filter(user=tailored.user).first()
+    years = current.years if current and current.years is not None else resume_match.estimate_years(tailored.text)
+    return {'pk': tailored.pk, 'filename': tailored.filename, 'match': resume_match.match(tailored.text, years, needs)}
+
+
+@login_required
+@require_POST
+def find_jobs_tailored(request):
+    """Add or remove the resume tailored to one job, and score it."""
+    key = _job_key(request.POST.get('link'), request.POST.get('id'))
+    if not key:
+        return JsonResponse({'error': 'That job could not be found. Search again.'}, status=400)
+    old = TailoredResume.objects.filter(user=request.user, job_key=key).first()
+    if request.POST.get('action') == 'remove':
+        if old:
+            old.file.delete(save=False)
+            old.delete()
+        return JsonResponse({'tailored': None})
+    upload = request.FILES.get('resume')
+    if not upload:
+        return JsonResponse({'error': 'Choose a resume file.'}, status=400)
+    try:
+        needs = json.loads(request.POST.get('needs', ''))
+        if upload.size > resume_match.MAX_BYTES:
+            raise resume_match.ResumeError('Use a file under 5 MB.')
+        text = resume_match.extract_text(upload.name, upload.read())
+    except resume_match.ResumeError as e:
+        return JsonResponse({'error': str(e)}, status=400)
+    except ValueError:
+        needs = None
+    if not isinstance(needs, dict):
+        return JsonResponse({'error': 'That job could not be read. Search again.'}, status=400)
+    if old:
+        old.file.delete(save=False)
+    upload.seek(0)
+    tailored = old or TailoredResume(user=request.user, job_key=key)
+    tailored.filename, tailored.text = upload.name[:200], text
+    tailored.file.save(upload.name, upload)
+    return JsonResponse({'tailored': _tailored_json(tailored, needs)})
+
+
+@login_required
+@require_POST
+def find_jobs_match(request):
+    resume = Resume.objects.filter(user=request.user).first()
+    jobs = [j for j in _posted_list(request, 'jobs') if isinstance(j.get('needs'), dict)]
+    keys = {_job_key(j.get('link'), j.get('id')): j for j in jobs}
+    return JsonResponse({
+        'matches': {str(j.get('id')): resume_match.match(resume.text, resume.years, j['needs'])
+                    for j in jobs} if resume else {},
+        'tailored': {str(keys[t.job_key].get('id')): _tailored_json(t, keys[t.job_key]['needs'])
+                     for t in TailoredResume.objects.filter(user=request.user, job_key__in=keys)},
+    })
+
+
+@login_required
+@require_POST
+def find_jobs_company_sizes(request):
+    return JsonResponse({'sizes': company_size.sizes(_posted_list(request, 'companies')[:50])})
+
+
+def _stored_resume(request):
+    """The resume the form offers: one tailored to this job if there is one, else the current resume."""
+    number = request.POST.get('tailored') or request.GET.get('tailored') or ''
+    if number.isdigit():
+        tailored = TailoredResume.objects.filter(user=request.user, pk=number).first()
+        if tailored:
+            return tailored
+    return Resume.objects.filter(user=request.user).exclude(file='').first()
+
+
+def _use_saved_if_asked(request, app):
+    """A file chosen on the form wins; otherwise attach the offered resume if that box was ticked."""
+    if 'use_saved' not in request.POST or 'resume' in request.FILES:
+        return
+    source = _stored_resume(request)
+    if _attach_resume(app, source):
+        messages.success(request, f'Saved, with {source.filename} attached.')
+    else:
+        messages.error(request, "Saved, but your resume couldn't be attached. Upload it again on Find jobs.")
+
+
+def _saved_resume_choice(request, app=None):
+    """What the form needs to offer a stored resume. Ticked by default for new applications."""
+    saved = _stored_resume(request)
+    ticked = 'use_saved' in request.POST if request.method == 'POST' else app is None
+    return {'saved_resume': saved, 'use_saved': ticked, 'is_tailored': isinstance(saved, TailoredResume)}
+
+
+@login_required
 def add_application(request):
     if request.method == 'POST':
         form = JobApplicationForm(request.POST, request.FILES)
@@ -219,11 +473,13 @@ def add_application(request):
             app = form.save(commit=False)
             app.user = request.user
             app.save()
+            _use_saved_if_asked(request, app)
             return redirect('dashboard')
     else:
         local_today = timezone.localdate()
         form = JobApplicationForm(initial={'applied_date': local_today})
-    return render(request, 'jobs/form.html', {'form': form, 'title': 'New Application'})
+    return render(request, 'jobs/form.html', {
+        'form': form, 'title': 'New Application', **_saved_resume_choice(request)})
 
 
 @login_required
@@ -232,11 +488,12 @@ def edit_application(request, pk):
     if request.method == 'POST':
         form = JobApplicationForm(request.POST, request.FILES, instance=app)
         if form.is_valid():
-            form.save()
+            _use_saved_if_asked(request, form.save())
             return redirect('application_list')
     else:
         form = JobApplicationForm(instance=app)
-    return render(request, 'jobs/form.html', {'form': form, 'title': 'Edit Application', 'app': app})
+    return render(request, 'jobs/form.html', {
+        'form': form, 'title': 'Edit Application', 'app': app, **_saved_resume_choice(request, app)})
 
 
 @login_required
@@ -271,6 +528,21 @@ def view_resume(request, pk):
 
 
 @login_required
+@require_POST
+def replace_resume(request, pk):
+    """Swap the resume on an application from its own page."""
+    app = get_object_or_404(JobApplication, pk=pk, user=request.user)
+    upload = request.FILES.get('resume')
+    if not upload or not upload.name.lower().endswith(('.pdf', '.doc', '.docx')) or upload.size > resume_match.MAX_BYTES:
+        messages.error(request, 'Not replaced. Use a PDF, DOC or DOCX under 5 MB.')
+    else:
+        app.resume.delete(save=False)
+        app.resume.save(upload.name, upload)
+        messages.success(request, f'{upload.name} is now the resume for this application.')
+    return redirect('application_detail', pk=pk)
+
+
+@login_required
 def download_resume(request, pk):
     app = get_object_or_404(JobApplication, pk=pk, user=request.user)
     if not app.resume:
@@ -291,7 +563,13 @@ def logout_view(request):
 @login_required
 def application_detail(request, pk):
     app = get_object_or_404(JobApplication, pk=pk, user=request.user)
-    return render(request, 'jobs/detail.html', {'app': app})
+    order = ['applied', 'screening', 'interview', 'technical', 'offer']
+    current = 'offer' if app.status == 'accepted' else app.status
+    at = order.index(current) if current in order else -1
+    labels = dict(JobApplication.STATUS_CHOICES)
+    stages = [{'label': labels[app.status] if i == at else labels[value], 'done': i <= at, 'now': i == at}
+              for i, value in enumerate(order)]
+    return render(request, 'jobs/detail.html', {'app': app, 'stages': stages})
 
 
 @login_required
@@ -316,24 +594,25 @@ def serve_resume(request, pk):
 
 @login_required
 def company_logo(request, company):
-    """Proxy company logos from apistemic API"""
-    import requests as req
+    """Company logos from the apistemic API, remembered so long lists stay quick."""
+    from django.http import HttpResponse
     import re
+    import requests as req
     # Clean company name to domain guess
     domain = re.sub(r'[^a-z0-9]', '', company.lower()) + '.com'
-    try:
-        r = req.get(
-            f"https://logos-api.apistemic.com/domain:{domain}",
-            headers={"User-Agent": "Trackr (trackr@example.com)"},
-            timeout=3
-        )
-        if r.status_code == 200:
-            from django.http import HttpResponse
-            return HttpResponse(r.content, content_type=r.headers.get('Content-Type', 'image/png'))
-    except Exception:
-        pass
-    from django.http import HttpResponse
-    return HttpResponse(status=404)
+    key = 'logo:' + domain
+    logo = cache.get(key)
+    if logo is None:
+        try:
+            r = req.get(f"https://logos-api.apistemic.com/domain:{domain}",
+                        headers={"User-Agent": "Trackr (trackr@example.com)"}, timeout=3)
+            logo = (r.content, r.headers.get('Content-Type', 'image/png')) if r.status_code == 200 else ()
+        except req.RequestException:
+            logo = ()
+        cache.set(key, logo, 60 * 60 * 24)
+    response = HttpResponse(logo[0], content_type=logo[1]) if logo else HttpResponse(status=404)
+    response['Cache-Control'] = 'private, max-age=86400'
+    return response
 
 
 EXTRACT_TOOL = {
@@ -409,9 +688,10 @@ def scrape_job(request):
                     'https://api.groq.com/openai/v1/chat/completions',
                     headers={'Authorization': 'Bearer ' + groq_key, 'Content-Type': 'application/json'},
                     json={
-                        'model': 'llama-3.1-8b-instant',
+                        'model': 'openai/gpt-oss-20b',
+                        'reasoning_effort': 'low',
                         'messages': messages,
-                        'max_tokens': max_tokens,
+                        'max_completion_tokens': max_tokens + 1000,  # its reasoning counts towards this
                         'temperature': 0.1,
                     },
                     timeout=25,
@@ -920,8 +1200,12 @@ def api_applications(request):
                 app.save()
             except Exception:
                 pass  # resume save failure shouldn't block the app being added
+        else:
+            key = _job_key(app.job_link)
+            _attach_resume(app, TailoredResume.objects.filter(user=user, job_key=key).first()
+                           or Resume.objects.filter(user=user).first())
 
-        return _json({'ok': True, 'id': app.pk,
+        return _json({'ok': True, 'id': app.pk, 'resume': os.path.basename(app.resume.name or ''),
                       'company': app.company, 'job_title': app.job_title}, 201)
 
     return _json({'error': 'Method not allowed'}, 405)

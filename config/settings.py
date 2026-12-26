@@ -1,5 +1,6 @@
 from pathlib import Path
 import os
+import sys
 from dotenv import load_dotenv
 import dj_database_url
 
@@ -60,12 +61,27 @@ TEMPLATES = [
 WSGI_APPLICATION = 'config.wsgi.application'
 
 
+# Job search (Find Jobs page): set one of these
+JSEARCH_API_KEY = os.environ.get('JSEARCH_API_KEY', '')  # from app.openwebninja.com
+RAPIDAPI_KEY = os.environ.get('RAPIDAPI_KEY', '')
+# Trackr's own job collection. JOB_COMPANIES=5000 keeps only the first 5,000 companies in jobs/boards.txt.
+# Left out, it is every company on SQLite and 300 on a hosted database.
+COLLECT_JOBS = os.environ.get('COLLECT_JOBS', 'True') == 'True' and 'test' not in sys.argv
+JOB_COMPANIES = int(os.environ.get('JOB_COMPANIES') or 0)
+
 DATABASES = {
     'default': dj_database_url.config(
         default=os.environ.get('DATABASE_URL'),
         conn_max_age=600
     )
 }
+
+if DATABASES['default']['ENGINE'].endswith('sqlite3'):
+    # Lets people search while jobs are being collected.
+    DATABASES['default']['OPTIONS'] = {
+        'timeout': 30, 'transaction_mode': 'IMMEDIATE',
+        'init_command': 'PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-64000;',
+    }
 
 LANGUAGE_CODE = 'en-us'
 TIME_ZONE = 'UTC'

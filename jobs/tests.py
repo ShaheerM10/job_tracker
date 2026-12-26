@@ -1,3 +1,733 @@
-from django.test import TestCase
+import io
+import json
+import shutil
+import tempfile
+import zipfile
+from datetime import date, datetime, timedelta, timezone
+from unittest.mock import Mock, patch
 
-# Create your tests here.
+from django.contrib.auth.models import User
+from django.core.cache import cache
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
+from django.test import TestCase, override_settings
+from django.urls import reverse
+
+from . import boards, company_size, feeds, job_search, resume_match
+from .apply_links import best_link, platform
+from .companies import tier
+from .places import countries_in
+from .models import AuthToken, Board, BoardJob, JobApplication, Resume
+
+JOB = {
+    'job_id': '1', 'job_title': 'React Developer', 'employer_name': 'Acme',
+    'job_apply_link': 'https://boards.greenhouse.io/acme/1?gh_jid=1&utm_source=google', 'job_city': 'Austin', 'job_state': 'TX',
+    'job_min_salary': 90000, 'job_max_salary': 120000, 'job_salary_period': 'YEAR',
+    'job_employment_types': ['FULLTIME'],
+}
+
+
+def reply(data, status=200):
+    return Mock(status_code=status, ok=status < 400, json=lambda: {'data': data})
+
+
+@override_settings(JSEARCH_API_KEY='secret-key', RAPIDAPI_KEY='')
+class FindJobsTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.user = User.objects.create_user('a', 'a@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.url = reverse('find_jobs_search')
+
+    def search(self, **params):
+        return self.client.get(self.url, {'keywords': 'developer', **params})
+
+    def test_login_required(self):
+        self.client.logout()
+        self.assertEqual(self.client.get(reverse('find_jobs')).status_code, 302)
+        self.assertEqual(self.search().status_code, 302)
+
+    def test_page_lists_only_own_tracked_links(self):
+        other = User.objects.create_user('b', 'b@example.com', 'pw')
+        for user, link in ((self.user, 'https://mine.example'), (other, 'https://theirs.example')):
+            JobApplication.objects.create(user=user, job_title='x', company='y', job_link=link)
+        page = self.client.get(reverse('find_jobs'))
+        self.assertContains(page, 'https://mine.example')
+        self.assertNotContains(page, 'https://theirs.example')
+
+    @patch('jobs.job_search.requests.get')
+    def test_search_sends_filters_and_cleans_jobs(self, get):
+        get.return_value = reply({'jobs': [JOB], 'cursor': 'next'})
+        r = self.search(keywords='react', location='Austin, TX', level='no_degree', type='bogus', remote='1')
+        self.assertEqual(get.call_args.kwargs['params'], {
+            'query': 'react in Austin, TX', 'country': 'us', 'date_posted': 'week',
+            'job_requirements': 'no_degree', 'work_from_home': 'true'})
+        self.assertNotContains(r, 'secret-key')
+        data = r.json()
+        self.assertEqual(data['cursor'], 'next')
+        job = data['jobs'][0]
+        self.assertEqual((job['location'], job['salary_range'], job['employment_type'], job['score']),
+                         ('Austin, TX', '90,000 – 120,000 / year', 'full_time', 1))
+        self.assertEqual((job['link'], job['platform']), ('https://boards.greenhouse.io/acme/1?gh_jid=1', 'Greenhouse'))
+
+    @patch('jobs.job_search.requests.get')
+    def test_accepts_list_response_and_drops_other_boards(self, get):
+        get.return_value = reply([{**JOB, 'job_apply_link': 'javascript:alert(1)'},
+                                  {**JOB, 'job_apply_link': 'https://www.indeed.com/viewjob?jk=1'}, JOB])
+        data = self.search().json()
+        self.assertEqual((len(data['jobs']), data['other_boards']), (1, ['', 'indeed.com']))
+
+    @patch('jobs.job_search.requests.get')
+    def test_repeat_search_is_cached(self, get):
+        get.return_value = reply([JOB])
+        self.search()
+        self.search(exclude='react')
+        self.assertEqual(get.call_count, 1)
+
+    @patch('jobs.job_search.USER_DAILY_LIMIT', 1)
+    @patch('jobs.job_search.requests.get')
+    def test_daily_limit(self, get):
+        get.return_value = reply([JOB])
+        self.search(keywords='one')
+        self.assertIn('for today', self.search(keywords='two').json()['error'])
+        self.assertEqual(get.call_count, 1)
+
+    @patch('jobs.job_search.requests.get')
+    def test_errors_are_readable(self, get):
+        for status, text in ((403, 'API key'), (429, 'limit'), (500, 'unexpected')):
+            get.return_value = reply(None, status)
+            r = self.search()
+            self.assertEqual(r.status_code, 502)
+            self.assertIn(text, r.json()['error'])
+        with override_settings(JSEARCH_API_KEY=''):
+            self.assertIn('not set up', self.search().json()['error'])
+        self.assertIn('skill or job title', self.search(keywords=' ').json()['error'])
+
+    @patch('jobs.job_search.requests.get')
+    def test_tops_up_from_linkedin(self, get):
+        def answer(url, params, **kwargs):
+            if 'via linkedin' in params['query']:
+                n = params.get('cursor', 'first')
+                return reply({'jobs': [{**JOB, 'job_id': n, 'job_title': 'Dev ' + n,
+                                        'job_apply_link': 'https://www.linkedin.com/jobs/view/' + n}], 'cursor': 'next'})
+            return reply({'jobs': [{**JOB, 'job_apply_link': 'https://www.indeed.com/1'}] * 10, 'cursor': 'main'})
+        get.side_effect = answer
+        data = self.search(keywords='Tesla', location='Austin').json()
+        self.assertEqual(([j['platform'] for j in data['jobs']], data['other_boards']), (['LinkedIn'], ['indeed.com'] * 10))
+        self.assertEqual(get.call_args.kwargs['params']['query'], 'Tesla in Austin via linkedin')
+        more = self.search(keywords='Tesla', location='Austin', cursor=data['cursor']).json()
+        self.assertEqual(more['jobs'][0]['title'], 'Dev next')
+        self.assertEqual(get.call_count, 3)
+        with patch('jobs.job_search.USER_DAILY_LIMIT', 4):  # no request left for the top-up
+            self.assertEqual(self.search(keywords='Ford').status_code, 200)
+
+    @patch('jobs.job_search.requests.get')
+    def test_hides_titles_and_scores_keywords(self, get):
+        get.return_value = reply([JOB, {**JOB, 'job_id': '2', 'job_title': 'Senior Java Developer'}])
+        jobs = self.search(keywords='react developer', exclude='senior, lead').json()['jobs']
+        self.assertEqual([(j['title'], j['score']) for j in jobs], [('React Developer', 1)])
+        self.assertEqual(job_search.relevance('Java Developer', 'react developer'), .5)
+
+    @patch('jobs.job_search.requests.get')
+    def test_posting_details(self, get):
+        get.return_value = reply([
+            {**JOB, 'job_highlights': {'Qualifications': ['Python', ' ', None], 'Benefits': ['A long sentence']},
+             'benefits_extended': ['Equity'], 'work_arrangement': 'hybrid'},
+            {**JOB, 'job_id': '2', 'job_highlights': None}])
+        a, b = self.search().json()['jobs']
+        self.assertEqual((a['requirements'], a['benefits'], a['arrangement']), (['Python'], ['Equity'], 'hybrid'))
+        self.assertEqual((b['requirements'], b['duties'], b['benefits']), ([], [], []))
+
+    def test_date_windows(self):
+        today = date(2026, 12, 25)
+
+        def window(**p):
+            return job_search.date_window(p, today)
+        self.assertEqual(window(date='week'), ('week', None, None))
+        self.assertEqual(window(date='14days'), ('month', date(2026, 12, 11), None))
+        self.assertEqual(window(date='days', days='2')[0], '3days')
+        self.assertEqual(window(date='days', days='90')[0], 'all')
+        self.assertEqual(window(date='range', **{'from': '2026-12-20', 'to': '2026-12-22'}),
+                         ('week', date(2026, 12, 20), date(2026, 12, 22)))
+        for bad in ({'date': 'days', 'days': '0'}, {'date': 'range'},
+                    {'date': 'range', 'from': '2026-12-20', 'to': '2026-12-01'},
+                    {'date': 'range', 'from': '2027-01-01'}):
+            with self.assertRaises(job_search.JobSearchError):
+                window(**bad)
+
+    @patch('jobs.job_search.requests.get')
+    def test_custom_dates_trim_results(self, get):
+        def posted(days):
+            return (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
+        get.return_value = reply([{**JOB, 'job_id': str(d), 'job_posted_at_timestamp': posted(d)} for d in (1, 9, 20)])
+        data = self.search(date='days', days='10').json()
+        self.assertEqual([j['id'] for j in data['jobs']], ['1', '9'])
+        self.assertEqual(data['outside_dates'], 1)
+
+
+RESUME = """Jane Doe
+Summary
+Developer who enjoys building things for people.
+Work Experience
+Engineer, Acme   Jan 2020 - Dec 2021
+Engineer, Beta   06/2021 - 06/2023
+Education
+B.S. Computer Science, 2014 - 2018
+Skills
+Python, Django, Postgres, JS, React.js, AWS
+"""
+
+
+MEDIA = tempfile.mkdtemp()
+
+
+def tearDownModule():
+    shutil.rmtree(MEDIA, ignore_errors=True)
+
+
+@override_settings(MEDIA_ROOT=MEDIA)
+class AttachResumeTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user('a', 'a@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.form = {'job_title': 'Dev', 'company': 'Acme', 'status': 'applied', 'applied_date': '2026-12-25'}
+
+    def upload(self, extra=''):
+        body = (RESUME + extra).encode()
+        self.client.post(reverse('find_jobs_resume'), {'action': 'upload', 'resume': SimpleUploadedFile('cv.txt', body)})
+        return body
+
+    def add(self, **extra):
+        self.client.post(reverse('add_application'), {**self.form, **extra})
+        return JobApplication.objects.latest('id')
+
+    def test_copy_survives_replacing_and_removing(self):
+        first = self.upload()
+        self.assertContains(self.client.get(reverse('add_application')), 'Attach <b>cv.txt</b>')
+        app = self.add(use_saved='1')
+        self.upload('second version')
+        self.client.post(reverse('find_jobs_resume'), {'action': 'remove'})
+        self.assertEqual(app.resume.read(), first)
+        self.assertNotContains(self.client.get(reverse('add_application')), 'name="use_saved"')
+
+    def test_other_file_or_unticked_box_wins(self):
+        self.upload()
+        self.assertFalse(self.add().resume)
+        app = self.add(use_saved='1', resume=SimpleUploadedFile('tailored.pdf', b'other'))
+        self.assertEqual(app.resume.read(), b'other')
+
+    def test_missing_file_does_not_lose_the_application(self):
+        self.upload()
+        file = Resume.objects.get().file
+        file.storage.delete(file.name)
+        self.assertFalse(self.add(use_saved='1').resume)
+
+    def tailor(self, link='https://example.com/1', **extra):
+        text = RESUME + 'Kubernetes and Terraform'
+        return self.client.post(reverse('find_jobs_tailored'), {
+            'id': 'x', 'link': link, 'needs': json.dumps({'required': ['Python', 'Kubernetes']}),
+            'resume': SimpleUploadedFile('for-acme.txt', text.encode()), **extra}).json()
+
+    def match(self):
+        body = json.dumps({'jobs': [{'id': 'x', 'link': 'https://example.com/1', 'needs': {'required': ['Python', 'Kubernetes']}}]})
+        return self.client.post(reverse('find_jobs_match'), body, content_type='application/json').json()
+
+    def test_tailored_resume_scores_and_attaches(self):
+        self.upload()
+        made = self.tailor()['tailored']
+        self.assertEqual((made['filename'], made['match']['overall']), ('for-acme.txt', 100))
+        both = self.match()
+        self.assertEqual((both['matches']['x']['overall'], both['tailored']['x']['match']['overall']), (50, 100))
+        page = self.client.get(reverse('add_application'), {'tailored': made['pk']})
+        self.assertContains(page, 'for-acme.txt</b>, tailored to this job')
+        self.assertIn(b'Kubernetes', self.add(use_saved='1', tailored=made['pk']).resume.read())
+        self.assertNotIn(b'Kubernetes', self.add(use_saved='1').resume.read())
+        self.tailor(action='remove')
+        self.assertEqual(self.match()['tailored'], {})
+
+    def test_tailored_resume_is_private(self):
+        pk = self.tailor()['tailored']['pk']
+        self.client.force_login(User.objects.create_user('b', 'b@example.com', 'pw'))
+        self.assertEqual(self.match()['tailored'], {})
+        self.assertFalse(self.add(use_saved='1', tailored=pk).resume)
+
+    def test_extension_prefers_the_tailored_one(self):
+        self.upload()
+        self.tailor()
+        self.client.post(reverse('api_applications'), json.dumps({**self.form, 'job_link': 'https://example.com/1'}),
+                         content_type='application/json',
+                         headers={'Authorization': f'Token {AuthToken.create_for_user(self.user).token}'})
+        self.assertIn(b'Kubernetes', JobApplication.objects.get().resume.read())
+
+    def test_replace_from_application_page(self):
+        app = self.add(resume=SimpleUploadedFile('old.pdf', b'old'))
+        url = reverse('replace_resume', args=[app.pk])
+        self.client.post(url, {'resume': SimpleUploadedFile('notes.exe', b'no')})
+        app.refresh_from_db()
+        self.assertEqual(app.resume.read(), b'old')
+        self.client.post(url, {'resume': SimpleUploadedFile('new.pdf', b'new')})
+        app.refresh_from_db()
+        self.assertEqual(app.resume.read(), b'new')
+        self.client.force_login(User.objects.create_user('b', 'b@example.com', 'pw'))
+        self.assertEqual(self.client.post(url).status_code, 404)
+
+    def test_extension_attaches_it_too(self):
+        body = self.upload()
+        token = AuthToken.create_for_user(self.user).token
+        r = self.client.post(reverse('api_applications'), json.dumps(self.form), content_type='application/json',
+                             headers={'Authorization': f'Token {token}'})
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(JobApplication.objects.get().resume.read(), body)
+
+
+@override_settings(MEDIA_ROOT=MEDIA)
+class ResumeMatchTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.user = User.objects.create_user('a', 'a@example.com', 'pw')
+        self.client.force_login(self.user)
+
+    def test_years_merge_overlaps_and_skip_education(self):
+        self.assertEqual(resume_match.estimate_years(RESUME), 3.5)
+        self.assertEqual(resume_match.estimate_years('Experience\nX 2020 – Present', date(2023, 1, 5)), 3.1)
+        self.assertEqual(resume_match.estimate_years('Over 6 years of experience in sales'), 6)
+        self.assertIsNone(resume_match.estimate_years('Skills\nPython'))
+
+    def test_uses_jsearch_requirements(self):
+        needs = resume_match.job_needs({
+            'job_description': 'Know Kubernetes.', 'required_technologies': ['PostgreSQL', 'JavaScript'],
+            'preferred_technologies': ['Go', 'PostgreSQL'], 'required_experience_years': 7,
+            'education_required': {'level': 'master'}})
+        self.assertEqual(needs, {'required': ['PostgreSQL', 'JavaScript', 'Kubernetes'],
+                                 'preferred': ['Go'], 'years': 7, 'degree': 4})
+        m = resume_match.match(RESUME, 3.5, needs)
+        self.assertEqual((m['keyword'], m['experience'], m['education']), (57, 50, 50))
+        self.assertEqual(m['overall'], 54)
+        self.assertEqual(m['missing'], ['Kubernetes', 'Go'])
+
+    def test_falls_back_to_reading_the_description(self):
+        needs = resume_match.job_needs({'job_description':
+            "Bachelor's degree. 3-5 years of professional experience with Python and AWS. Excel at teamwork; go to market."})
+        self.assertEqual((needs['years'], needs['degree']), (3, 3))
+        self.assertEqual(needs['required'], ['Python', 'AWS'])
+        empty = resume_match.match(RESUME, 3, resume_match.job_needs({'job_description': 'Join us!'}))
+        self.assertIsNone(empty['overall'])
+
+    def test_degree_words_that_are_not_degrees(self):
+        self.assertEqual(resume_match.highest_degree('Scrum Master, MS Office, MS Excel'), 0)
+        self.assertEqual(resume_match.highest_degree('MS in Data Science'), 4)
+
+    def docx(self, text):
+        out = io.BytesIO()
+        w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        body = ''.join(f'<w:p><w:r><w:t>{line}</w:t></w:r></w:p>' for line in text.splitlines())
+        with zipfile.ZipFile(out, 'w') as z:
+            z.writestr('word/document.xml', f'<w:document {w}><w:body>{body}</w:body></w:document>')
+        return out.getvalue()
+
+    def test_upload_edit_match_remove(self):
+        url = reverse('find_jobs_resume')
+        r = self.client.post(url, {'action': 'upload', 'resume': SimpleUploadedFile('cv.docx', self.docx(RESUME))})
+        self.assertEqual(r.json(), {'resume': {'filename': 'cv.docx', 'years': 3.5, 'file': True}})
+        self.assertEqual(self.client.post(url, {'action': 'years', 'years': '5'}).json()['resume']['years'], 5)
+        self.assertEqual(self.client.post(url, {'action': 'years', 'years': 'nan'}).status_code, 400)
+        body = json.dumps({'jobs': [{'id': 'x', 'needs': {'required': ['Python'], 'years': 5}}]})
+        match = self.client.post(reverse('find_jobs_match'), body, content_type='application/json')
+        self.assertEqual(match.json()['matches']['x']['overall'], 100)
+        self.client.force_login(User.objects.create_user('b', 'b@example.com', 'pw'))
+        self.assertNotContains(self.client.get(reverse('find_jobs')), 'cv.docx')
+        self.client.force_login(self.user)
+        self.client.post(url, {'action': 'remove'})
+        self.assertFalse(Resume.objects.exists())
+
+    def test_bad_files(self):
+        for name, data in (('cv.doc', b'x'), ('cv.pdf', b'not a pdf'), ('cv.docx', b'nope'), ('cv.txt', b'short')):
+            r = self.client.post(reverse('find_jobs_resume'),
+                                 {'action': 'upload', 'resume': SimpleUploadedFile(name, data)})
+            self.assertEqual(r.status_code, 400, name)
+
+
+class CompanySizeTests(TestCase):
+    def setUp(self):
+        cache.clear()
+
+    def test_size_stated_in_posting(self):
+        for text, size in (('We have over 1,200 employees', 1200), ('a team of 45 people', None),
+                           ('a 60-person startup', 60), ('Company size: 51-200 employees', 200)):
+            self.assertEqual(company_size.stated_size(text), size, text)
+
+    @patch('jobs.company_size.requests.post')
+    def test_lookup_prefers_website_and_latest_figure(self, post):
+        def row(item, n, when, **match):
+            return {'item': {'value': item}, 'employees': {'value': n}, 'when': {'value': when},
+                    **{k: {'value': v} for k, v in match.items()}}
+        post.return_value = Mock(json=lambda: {'results': {'bindings': [
+            row('Q1', '900', '2024', site='https://www.acme.com/'), row('Q1', '100', '2010', site='https://www.acme.com/'),
+            row('Q2', '99999', '2024', name='Acme'), row('Q3', '7000', '2024', name='Beta')]}})
+        ask = [{'name': 'Acme', 'website': 'https://acme.com/jobs'}, {'name': 'Beta, Inc.'}, {'name': 'Zed "x"'}]
+        self.assertEqual(company_size.sizes(ask), {'Acme': 900, 'Beta, Inc.': 7000, 'Zed "x"': 0})
+        self.assertIn(r'"Zed \"x\""@en', post.call_args.kwargs['data']['query'])
+        company_size.sizes(ask)
+        self.assertEqual(post.call_count, 1)
+
+    @patch('jobs.company_size.requests.post', side_effect=company_size.requests.ConnectionError)
+    def test_lookup_failure_is_quiet(self, post):
+        self.assertEqual(company_size.sizes([{'name': 'Acme'}]), {})
+
+
+class PageTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user('a', 'a@example.com', 'pw')
+        self.client.force_login(self.user)
+
+    def add(self, status, days):
+        return JobApplication.objects.create(user=self.user, job_title=f'{status} job', company='Acme',
+                                             status=status, applied_date=date.today() - timedelta(days=days))
+
+    def test_dashboard(self):
+        self.assertContains(self.client.get(reverse('dashboard')), 'Your board is empty')
+        for status, days in (('applied', 60), ('interview', 3), ('accepted', 5), ('rejected', 90)):
+            self.add(status, days)
+        r = self.client.get(reverse('dashboard'))
+        self.assertEqual([c['count'] for c in r.context['board']], [1, 0, 1, 0, 1])
+        self.assertEqual([q['days'] for q in r.context['quiet']], [60])
+        self.assertContains(r, '1 rejected')
+
+    def test_every_status_has_a_detail_page(self):
+        for status, _ in JobApplication.STATUS_CHOICES:
+            r = self.client.get(reverse('application_detail', args=[self.add(status, 1).pk]))
+            self.assertEqual(sum(s['now'] for s in r.context['stages']), 0 if status in ('rejected', 'withdrawn') else 1)
+
+    def test_other_pages_load(self):
+        pk = self.add('applied', 1).pk
+        for name, args in (('application_list', []), ('add_application', []), ('edit_application', [pk]),
+                           ('delete_application', [pk]), ('user_settings', []), ('api_extension_token', [])):
+            self.assertEqual(self.client.get(reverse(name, args=args)).status_code, 200, name)
+        self.client.logout()
+        for name in ('landing', 'account_login', 'account_signup'):
+            self.assertEqual(self.client.get(reverse(name)).status_code, 200, name)
+
+
+class ApplyLinkTests(TestCase):
+    def test_platform(self):
+        for url, company, site, name in (
+                ('https://acme.wd5.myworkdayjobs.com/x', '', '', 'Workday'),
+                ('https://jobs.ashbyhq.com/acme/1', '', '', 'Ashby'),
+                ('https://www.linkedin.com/jobs/view/1', '', '', 'LinkedIn'),
+                ('https://careers.acme.com/1', 'Other', 'https://www.acme.com', 'Company site'),
+                ('https://www.acmecareers.com/1', 'Acme', '', 'Company site'),
+                ('https://randomjobs.net/1', 'Acme', 'https://acme.com', ''),
+                ('https://jobgether.com/1', 'Jobgether', 'https://jobgether.com', ''),
+                ('https://notgreenhouse.io.evil.net/1', '', '', ''),
+                ('javascript:alert(1)', 'Acme', '', ''), (None, '', '', '')):
+            self.assertEqual(platform(url, company, site), name, url)
+
+    def test_employer_beats_linkedin_beats_nothing(self):
+        def job(*links):
+            return {'employer_name': 'Acme', 'job_apply_link': 'https://indeed.com/1',
+                    'apply_options': [{'apply_link': link} for link in links]}
+        linkedin, lever = 'https://linkedin.com/jobs/1', 'https://jobs.lever.co/acme/1'
+        self.assertEqual(best_link(job(linkedin, lever)), (lever, 'Lever'))
+        self.assertEqual(best_link(job(linkedin)), (linkedin, 'LinkedIn'))
+        self.assertEqual(best_link(job('https://bebee.com/1')), ('', ''))
+
+    def test_company_tiers(self):
+        for name, value in (('Google LLC', 3), ('Amazon.com, Inc.', 3), ('D. E. Shaw', 3), ('Meta Financial Group', None),
+                            ('AT&T', 2), ('Insight Global', 0), ('Acme Staffing', 0), ('Tiny Startup', None)):
+            self.assertEqual(tier(name), value, name)
+
+
+@override_settings(MEDIA_ROOT=MEDIA)
+@patch.dict('os.environ', {'GROQ_API_KEY': 'k'})
+class AtsTests(TestCase):
+    AI = {'keywords': 80, 'experience': '60', 'title': 140, 'summary': 'Fine.', 'missing': ['Kafka'], 'fixes': ['Do it', '']}
+
+    def setUp(self):
+        cache.clear()
+        self.user = User.objects.create_user('a', 'a@example.com', 'pw')
+        self.client.force_login(self.user)
+
+    def ask(self, **job):
+        body = {'id': 'x', 'title': 'Dev', 'company': 'Acme', 'description': 'Python and Kafka', **job}
+        return self.client.post(reverse('find_jobs_ats'), json.dumps(body), content_type='application/json')
+
+    def ai(self, content, status=200):
+        return Mock(status_code=status, json=lambda: {'choices': [{'message': {'content': content}}]})
+
+    def test_score(self):
+        self.assertIn('Add your resume', self.ask().json()['error'])
+        Resume.objects.create(user=self.user, filename='cv.pdf', text=RESUME + 'jane@doe.com (415) 555-0100 linkedin.com/in/jane')
+        with patch('jobs.ats_check.requests.post', return_value=self.ai(json.dumps(self.AI))) as post:
+            a = self.ask().json()['ats']
+            self.ask()
+        self.assertEqual(post.call_count, 1)
+        sent = str(post.call_args.kwargs['json'])
+        self.assertIn('Django', sent)
+        for private in ('jane@doe.com', '555-0100', 'in/jane'):
+            self.assertNotIn(private, sent)
+        self.assertEqual((a['title'], a['fixes'], a['filename']), (100, ['Do it'], 'cv.pdf'))
+        # RESUME is only short of the length check.
+        self.assertEqual((a['format'], a['format_problems']), (88, ['Not about one to two pages long']))
+        self.assertEqual(a['overall'], round(80 * .45 + 60 * .25 + 100 * .1 + 88 * .2))
+
+    def test_problems_are_readable(self):
+        Resume.objects.create(user=self.user, filename='cv.pdf', text=RESUME)
+        self.assertIn('no description', self.ask(description='').json()['error'])
+        for reply_, text in ((self.ai('{}', 429), 'limit'), (self.ai('nope'), 'could not be read'), (self.ai('{}', 401), 'key')):
+            with patch('jobs.ats_check.requests.post', return_value=reply_):
+                self.assertIn(text, self.ask().json()['error'])
+        with patch.dict('os.environ', {'GROQ_API_KEY': ''}):
+            self.assertIn('GROQ_API_KEY', self.ask().json()['error'])
+
+
+def ago(days):
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+
+GREENHOUSE = {'jobs': [
+    {'id': 1, 'title': 'Data Analyst', 'absolute_url': 'https://stripe.com/jobs/1', 'location': {'name': 'Austin, TX'}, 'first_published': ago(2),
+     'content': '&lt;p&gt;Join us.&lt;/p&gt;&lt;h3&gt;What you need&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;SQL &amp;amp; Python&lt;/li&gt;&lt;li&gt;2+ years of experience&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;Pay: $90,000 - $120,000&lt;/p&gt;'},
+    {'id': 2, 'title': 'Senior Data Analyst', 'absolute_url': 'https://stripe.com/jobs/2', 'location': {'name': 'Dublin, Ireland'}, 'first_published': ago(1), 'content': ''},
+    {'id': 3, 'title': 'Data Analyst, Old', 'absolute_url': 'https://stripe.com/jobs/3', 'location': {'name': 'Austin, TX'}, 'first_published': ago(400), 'content': ''}]}
+LEVER = [{'id': 'a', 'text': 'Data Analyst', 'hostedUrl': 'https://jobs.lever.co/tiny/a', 'createdAt': datetime.now().timestamp() * 1000,
+          'categories': {'commitment': 'Full-time', 'allLocations': ['New York, NY', 'London']}, 'workplaceType': 'hybrid', 'country': 'US',
+          'descriptionPlain': 'Hello', 'lists': [{'text': 'Responsibilities', 'content': '<li>Build dashboards</li>'}],
+          'salaryRange': {'min': 80000, 'max': 95000, 'currency': 'USD'}}]
+ASHBY = {'jobs': [
+    {'id': 'x', 'title': 'Backend Engineer', 'jobUrl': 'https://jobs.ashbyhq.com/openai/x', 'location': 'Remote', 'publishedAt': ago(5), 'isListed': True,
+     'employmentType': 'FullTime', 'isRemote': True, 'descriptionPlain': 'Python and Kafka', 'compensation': {'scrapeableCompensationSalarySummary': '$200K - $300K'}},
+    {'id': 'y', 'title': 'Hidden', 'jobUrl': 'https://jobs.ashbyhq.com/openai/y', 'isListed': False}]}
+
+
+PAGES = {
+    'stripe': GREENHOUSE, 'tiny': LEVER, 'openai': ASHBY,
+    'huge': {'name': 'Huge', 'jobs': [{'shortcode': 'W1', 'title': 'Data Engineer', 'url': 'https://apply.workable.com/j/W1', 'telecommuting': False,
+             'employment_type': 'Full-time', 'published_on': ago(3)[:10], 'country': 'United States', 'city': 'Denver', 'state': 'Colorado', 'description': '<p>Spark</p>'}]},
+    'rec': {'offers': [{'id': 5, 'title': 'Verkäufer', 'careers_url': 'https://rec.recruitee.com/o/v', 'location': 'Berlin, Deutschland', 'country_code': 'DE',
+            'salary': {'min': '40000', 'max': '50000', 'currency': 'EUR', 'period': 'year'}, 'published_at': '2026-10-13 10:58:56 UTC', 'description': '<p>Hi</p>'}]},
+    'bre': [{'id': 'b1', 'name': 'Driver', 'url': 'https://bre.breezy.hr/p/b1', 'published_date': ago(1), 'type': {'name': 'Contract'}, 'salary': '',
+             'location': {'name': 'Louisville, KY', 'country': {'id': 'US'}, 'is_remote': True}, 'company': {'name': 'Bre Logistics'}, 'locations': []}],
+    'rip': {'items': [{'id': 'r1', 'name': 'Ops Manager', 'url': 'https://ats.rippling.com/rip/jobs/r1',
+            'locations': [{'name': 'New York, NY', 'countryCode': 'US', 'workplaceType': 'HYBRID'}]}], 'totalPages': 1},
+    'pin': {'data': [{'id': '7', 'title': 'Inspector', 'url': 'https://pin.pinpointhq.com/7', 'location': {'name': 'Cincinnati, OH'}, 'employment_type': 'full_time',
+            'workplace_type': 'onsite', 'description': '<div>Look at things</div>', 'compensation': None}]},
+    'bam': {'result': [{'id': '190', 'jobOpeningName': 'Adjunct Faculty', 'employmentStatusLabel': 'Part-Time', 'isRemote': None, 'locationType': '2',
+            'location': {'city': 'Pikeville', 'state': 'Kentucky'}, 'atsLocation': {'country': None, 'city': None}}]},
+    'pay': '<script>window.pageData = {"Jobs":[{"JobId":9,"JobTitle":"Cook &amp; Server","JobLocation":{"City":"Reno","State":"NV"},"IsRemote":false,"PublishedDate":"2026-12-20T00:00:00"}]};\n</script>',
+    'per': '<workzag-jobs><position><id>3</id><name>Pfleger</name><office>München</office><createdAt>2026-12-01T10:00:00+00:00</createdAt><employmentType>permanent</employmentType><jobDescriptions><jobDescription><name>Aufgaben</name><value><![CDATA[<ul><li>Helfen</li></ul>]]></value></jobDescription></jobDescriptions></position></workzag-jobs>',
+    'tea': '<rss xmlns:tt="https://teamtailor.com/locations"><channel><item><title>Barista</title><link>https://tea.teamtailor.com/jobs/1</link><guid>g1</guid><pubDate>Mon, 21 Dec 2026 08:00:00 +0000</pubDate><remoteStatus>none</remoteStatus><description>&lt;p&gt;Coffee&lt;/p&gt;</description><tt:locations><tt:location><tt:city>Stockholm</tt:city><tt:country>Sweden</tt:country></tt:location></tt:locations></item></channel></rss>',
+}
+LIST = [('greenhouse', 'stripe', 'Stripe'), ('lever', 'tiny', 'Tiny Co'), ('ashby', 'openai', 'OpenAI'), ('workday', 'acme/wd5/Jobs', 'Acme'),
+        ('workable', 'huge', ''), ('recruitee', 'rec', ''), ('breezy', 'bre', ''), ('rippling', 'rip', ''), ('pinpoint', 'pin', ''), ('bamboohr', 'bam', ''),
+        ('paylocity', 'pay', 'Diner'), ('personio', 'per', ''), ('teamtailor', 'tea', '')]
+
+
+class Web:
+    """Stands in for every company's site."""
+    robots = ''
+
+    def __init__(self):
+        self.pages = dict(PAGES)
+        self.workday = [('Data Analyst', '/job/US-CA-Santa-Clara/Data-Analyst_J1', '2 Locations', 'Posted 3 Days Ago'),
+                        ('Store Manager', '/job/Store-214/Store-Manager_J2', 'Store 214', 'Posted 30+ Days Ago')]
+        self.headers = {}
+        self.status = 200
+
+    def reply(self, body, status=200):
+        r = Mock(status_code=status, ok=status == 200, headers={}, text=body if isinstance(body, str) else '', content=body.encode() if isinstance(body, str) else b'')
+        r.json = Mock(side_effect=ValueError) if isinstance(body, str) else lambda: body
+        return r
+
+    def get(self, url, **kwargs):
+        if url.endswith('/robots.txt'):
+            return self.reply(self.robots)
+        if '/wday/cxs/' in url:
+            return self.reply({'jobPostingInfo': {'title': 'Data Analyst', 'location': 'Santa Clara, CA', 'additionalLocations': ['Austin, TX'],
+                               'jobDescription': '<p>Requirements</p><ul><li>SQL and Tableau</li><li>4 years of experience</li></ul>', 'timeType': 'Full time',
+                               'startDate': ago(4)[:10], 'country': {'descriptor': 'United States of America'}}}, self.status)
+        page = next((p for slug, p in self.pages.items() if f'/{slug}/' in url + '/' or f'/{slug}?' in url or f'//{slug}.' in url), None)
+        return self.reply(page or '', 200 if page is not None else 404)
+
+    def post(self, url, json=None, **kwargs):
+        jobs = [{'title': t, 'externalPath': p, 'locationsText': l, 'postedOn': d} for t, p, l, d in self.workday]
+        chosen = json['appliedFacets'].get('family')
+        jobs = [j for j in jobs if not chosen or j['title'].startswith(chosen[0])]
+        at = json['offset']
+        return self.reply({'total': (min(len(jobs), 2000) if not at else 0), 'jobPostings': jobs[at:at + 20] if at < 2000 else [],
+                           'facets': [{'facetParameter': 'family', 'values': [{'id': 'A', 'count': 1500}, {'id': 'B', 'count': 900}]}]})
+
+
+class CollectionTests(TestCase):
+    """collect() reads in worker threads, so here each company is read and saved in turn."""
+
+    def setUp(self):
+        cache.clear()
+        feeds._robots.clear()
+        self.user = User.objects.create_user('a', 'a@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.web = Web()
+        for target, value in (('jobs.boards._listed', Mock(return_value=LIST)), ('jobs.feeds._session', Mock(return_value=self.web)), ('jobs.feeds.time.sleep', Mock())):
+            patcher = patch(target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        boards.sync_list()
+        self.collect()
+
+    def collect(self):
+        for board in Board.objects.all():
+            try:
+                boards._save(board, *feeds.read(board.source, board.slug))
+            except (feeds.Gone, feeds.Unavailable) as e:
+                boards._save_failure(board, isinstance(e, feeds.Gone))
+
+    def search(self, jsearch=(), **params):
+        with override_settings(JSEARCH_API_KEY='k'), patch('jobs.job_search.requests.get', return_value=reply(list(jsearch))):
+            return self.client.get(reverse('find_jobs_search'), {'keywords': 'data analyst', 'date': 'all', **params}).json()
+
+    def names(self, **params):
+        return [(j['title'], j['company']) for j in self.search(**params)['jobs']]
+
+    def job(self, source, **kwargs):
+        return BoardJob.objects.get(board__source=source, **kwargs)
+
+    def test_reads_every_system(self):
+        self.assertEqual(set(Board.objects.values_list('failures', flat=True)), {0})
+        job = self.job('greenhouse', title='Data Analyst')
+        self.assertEqual((job.countries, job.pay, job.years), (',us,', '$90,000 - $120,000', 2))
+        self.assertEqual(boards.sections(job.text.description)['requirements'], ['SQL & Python', '2+ years of experience'])
+        job = self.job('lever')
+        self.assertEqual((job.countries, job.setting, job.employment_type, job.pay), (',gb,us,', 'hybrid', 'full_time', '80,000 – 95,000 USD'))
+        self.assertIn('Responsibilities\n• Build dashboards', job.text.description)
+        job = self.job('ashby')
+        self.assertEqual((job.countries, job.setting, job.pay), ('', 'remote', '$200K - $300K'))
+        job = self.job('workday', title='Data Analyst')
+        self.assertEqual((job.location, job.countries, job.posted, job.url), ('US CA Santa Clara', ',us,', date.today() - timedelta(days=3),
+                                                                             'https://acme.wd5.myworkdayjobs.com/Jobs/job/US-CA-Santa-Clara/Data-Analyst_J1'))
+        self.assertEqual(self.job('workday', title='Store Manager').countries, ',us,')  # as the company's other jobs
+        for source, title, countries, kind, setting, company, described in (
+                ('workable', 'Data Engineer', ',us,', 'full_time', '', 'Huge', True), ('recruitee', 'Verkäufer', ',de,', '', '', 'Rec', True),
+                ('breezy', 'Driver', ',us,', 'contract', 'remote', 'Bre Logistics', False), ('rippling', 'Ops Manager', ',us,', '', 'hybrid', 'Rip', False),
+                ('pinpoint', 'Inspector', ',us,', 'full_time', '', 'Pin', True), ('bamboohr', 'Adjunct Faculty', ',us,', 'part_time', '', 'Bam', False),
+                ('paylocity', 'Cook & Server', ',us,', '', '', 'Diner', False), ('personio', 'Pfleger', ',de,', 'full_time', '', 'Per', True),
+                ('teamtailor', 'Barista', ',xx,', '', '', 'Tea', True)):
+            job = self.job(source)
+            self.assertEqual((job.title, job.countries, job.employment_type, job.setting, job.board.name, hasattr(job, 'text')),
+                             (title, countries, kind, setting, company, described), source)
+        self.assertFalse(BoardJob.objects.filter(title__contains='Old').exists())
+
+    def test_refresh_updates_and_removes(self):
+        first = self.job('greenhouse', title='Data Analyst').pk
+        self.web.pages['stripe'] = {'jobs': [{**GREENHOUSE['jobs'][0], 'title': 'Growth Analyst'}]}
+        self.web.workday = self.web.workday[:1] + [('New Role', '/job/US-CA-Santa-Clara/New_J3', 'Austin, TX', '')]
+        self.collect()
+        self.assertEqual(list(BoardJob.objects.filter(board__slug='stripe').values_list('pk', 'title')), [(first, 'Growth Analyst')])
+        self.assertNotIn(('Data Analyst', 'Stripe'), self.names())
+        self.assertIn(('Growth Analyst', 'Stripe'), self.names(keywords='growth analyst'))
+        self.assertEqual(self.job('workday', title='New Role').posted, date.today())  # no date given, but it wasn't there before
+        self.assertFalse(BoardJob.objects.filter(title='Store Manager').exists())
+        del self.web.pages['stripe']  # jobs survive a couple of misses, not a page that has gone
+        self.collect()
+        self.assertTrue(BoardJob.objects.filter(board__slug='stripe').exists())
+        self.collect()
+        self.collect()
+        self.assertFalse(BoardJob.objects.filter(board__slug='stripe').exists())
+        self.assertFalse(boards._due().exists())
+
+    def test_offline_keeps_everything(self):
+        before = BoardJob.objects.count()
+        with patch.object(self.web, 'get', side_effect=feeds.requests.ConnectionError()), patch.object(self.web, 'post', side_effect=feeds.requests.ConnectionError()):
+            for _ in range(4):
+                self.collect()
+        self.assertEqual(BoardJob.objects.count(), before)
+
+    def test_follows_robots_txt(self):
+        for rules, board in (('User-agent: *\nDisallow: /jobs/', LIST[3]), ('User-agent: *\nDisallow: /', LIST[9])):
+            feeds._robots.clear()
+            self.web.robots = rules
+            with self.assertRaises((feeds.Gone, feeds.Unavailable)):
+                feeds.read(*board[:2])
+
+    def test_big_workday_site_is_split(self):
+        self.web.workday = [(f'{"A" if i < 1500 else "B"} {i}', f'/job/Austin-TX/{i}', 'Austin, TX', 'Posted Today') for i in range(2400)]
+        _, jobs, complete = feeds.workday('acme/wd5/Jobs')
+        self.assertEqual((len(jobs), complete), (2400, True))
+
+    def test_waits_when_told_to_slow_down(self):
+        busy, fine = self.web.reply('', 429), self.web.reply({'ok': 1})
+        busy.headers = {'Retry-After': '7'}
+        with patch.object(self.web, 'get', side_effect=[busy, fine]), patch('jobs.feeds.time.sleep') as sleep:
+            self.assertEqual(feeds._json('https://x.test/'), {'ok': 1})
+        sleep.assert_called_once_with(7)
+
+    def test_description_loads_when_opened(self):
+        job = next(j for j in self.search()['jobs'] if j['company'] == 'Acme')
+        self.assertTrue(job['partial'])
+        r = self.client.get(reverse('find_jobs_posting', args=[job['id'].split('-')[-1]])).json()['job']
+        self.assertEqual((r['partial'], r['needs']['years'], r['location'], r['type_label']), (False, 4, 'Santa Clara, CA; Austin, TX', 'Full-time'))
+        self.assertIn('SQL and Tableau', r['requirements'])
+        self.assertIn(('Data Analyst', 'Acme'), self.names(keywords='tableau'))
+        self.collect()  # the list hasn't changed, so the details stay
+        self.assertEqual(self.job('workday', title='Data Analyst').location, 'Santa Clara, CA; Austin, TX')
+        self.web.status = 500
+        other = self.job('workday', title='Store Manager')
+        self.assertIn('error', self.client.get(reverse('find_jobs_posting', args=[other.pk])).json())
+
+    def check_search(self):
+        self.assertEqual(self.names(), [('Data Analyst', 'Stripe'), ('Data Analyst', 'Tiny Co'), ('Data Analyst', 'Acme')])
+        self.assertEqual(self.names(country='ie'), [('Senior Data Analyst', 'Stripe')])
+        self.assertEqual(self.names(location='Texas'), [('Data Analyst', 'Stripe')])
+        self.assertEqual(self.names(location='CA'), [('Data Analyst', 'Acme')])  # written "US-CA-Santa-Clara"
+        self.assertEqual(self.names(location='New York, NY'), [('Data Analyst', 'Tiny Co')])
+        self.assertEqual(self.names(date='today'), [('Data Analyst', 'Tiny Co')])
+        self.assertEqual(self.names(keywords='python engineer', remote='1'), [('Backend Engineer', 'OpenAI')])
+        self.assertEqual(self.names(keywords='kafka'), [('Backend Engineer', 'OpenAI')])
+        self.assertEqual(self.names(keywords='openai', type='FULLTIME'), [('Backend Engineer', 'OpenAI')])
+        self.assertEqual(self.names(keywords='openai', type='INTERN'), [])
+        self.assertEqual(self.names(keywords='store managers'), [('Store Manager', 'Acme')])
+        self.assertEqual(self.names(keywords='c++ "AND" ('), [])
+        self.assertNotIn(('Data Analyst', 'Stripe'), self.names(level='no_experience'))
+        self.assertEqual(self.names(exclude='data'), [])
+
+    def test_search(self):
+        self.assertEqual(boards.has_index(), connection.vendor == 'sqlite')
+        self.check_search()
+
+    def test_search_without_the_index(self):
+        with patch('jobs.boards.has_index', return_value=False):
+            self.check_search()
+
+    def test_sorts(self):
+        self.assertEqual(self.names(sort='new')[0], ('Data Analyst', 'Tiny Co'))
+        Resume.objects.create(user=self.user, filename='r.pdf', text='Built dashboards', years=0)
+        self.assertEqual(len(self.names(sort='match')), 3)
+        self.assertEqual(self.names(sort='match')[-1], ('Data Analyst', 'Acme'))  # nothing to compare yet
+
+    def test_joins_jsearch_without_repeats(self):
+        extra = [{**JOB, 'job_title': 'Data Analyst', 'employer_name': 'Stripe'}, {**JOB, 'job_id': '2', 'job_title': 'Data Analyst', 'employer_name': 'Zed'}]
+        self.assertEqual([c for _, c in self.names(jsearch=extra)], ['Stripe', 'Tiny Co', 'Acme', 'Zed'])
+
+    def test_pages_then_jsearch(self):
+        with patch('jobs.boards.PAGE', 2):
+            one = self.search()
+            two = self.search(cursor=one['cursor'])
+        self.assertEqual((one['total'], one['cursor'], len(one['jobs'])), (3, 'trackr:2:', 2))
+        self.assertEqual((two['cursor'], two['jobs'][0]['company']), ('', 'Acme'))
+
+    def test_works_when_jsearch_does_not(self):
+        r = self.client.get(reverse('find_jobs_search'), {'keywords': 'data analyst'}).json()
+        self.assertEqual(len(r['jobs']), 3)
+        self.assertIn('not set up', r['notice'])
+
+    def test_countries(self):
+        for text, hint, codes in (
+                ('San Francisco, CA', '', ',us,'), ('Toronto, ON, CA', '', ',ca,'), ('Berlin, DE', '', ',de,'), ('Bangalore, IN', '', ',in,'),
+                ('London, KY', '', ',us,'), ('Paris; New York', '', ',fr,us,'), ('Remote', '', ''), ('Remote - US', '', ',us,'),
+                ('Remote', 'GB', ',gb,'), ('Store 214', '', '?'), ('Springfield', '', ',us,'), ('', '', ''), ('Warsaw, Poland', '', ',xx,'),
+                ('Olathe KS', '', ',us,'), ('US CA Santa Clara', '', ',us,'), ('IN Pune', '', ',in,'), ('Dayton Main Campus', '', ',us,'),
+                ('Fort Worth', '', ',us,'), ('In-Office', '', ''), ('Porto', '', ',xx,'), ('2 Locations', '', '')):
+            self.assertEqual(countries_in(text, hint), codes, text)
+
+    def test_list_file(self):
+        rows = (boards.Path(boards.__file__).parent / 'boards.txt').read_text().splitlines()
+        self.assertTrue(all(r.startswith('#') or (len(r.split()) >= 2 and r.split()[0] in feeds.READERS) for r in rows))
+        self.assertTrue(all(len(r.split()[1].split('/')) == 3 for r in rows if r.startswith('workday ')))

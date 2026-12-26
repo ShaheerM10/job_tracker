@@ -1,0 +1,529 @@
+{% extends 'app_base.html' %}
+{% block title %}Find jobs | Trackr{% endblock %}
+{% block page_class %}find{% endblock %}
+{% block page_content %}
+{% csrf_token %}
+<h1 class="sr">Find jobs</h1>
+<form id="findForm" class="filters">
+  <label class="query"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg><input id="f-keywords" name="keywords" maxlength="200" required aria-label="Skill or job title" placeholder="Skill or job title"><button class="btn btn-main btn-sm" id="findBtn">Search</button></label>
+  <input class="pill" id="f-location" name="location" maxlength="100" aria-label="City or state" placeholder="City or state">
+  <select class="pill" id="f-date" name="date" aria-label="Date posted">{% for v, l in dates %}<option value="{{ v }}">{{ l }}</option>{% endfor %}</select>
+  <label class="pill pill-in" id="daysWrap" hidden>Days <input type="number" id="f-days" name="days" min="1" max="365" value="10"></label>
+  <label class="pill pill-in" id="fromWrap" hidden>From <input type="date" id="f-from" name="from"></label>
+  <label class="pill pill-in" id="toWrap" hidden>Until <input type="date" id="f-to" name="to"></label>
+  <select class="pill" id="f-type" name="type" aria-label="Job type">{% for v, l in types %}<option value="{{ v }}">{{ l }}</option>{% endfor %}</select>
+  <details class="pop" id="morePop"><summary class="pill">More filters<b class="count" id="moreCount" hidden></b></summary>
+    <div class="pop-box pop-wide">
+      <label><span class="label">Experience</span><select class="form-select" id="f-level" name="level">{% for v, l in levels %}<option value="{{ v }}">{{ l }}</option>{% endfor %}</select></label>
+      <label><span class="label">Country</span><select class="form-select" id="f-country" name="country">{% for v, l in countries %}<option value="{{ v }}">{{ l }}</option>{% endfor %}</select></label>
+      <label><span class="label">Hide titles with</span><input class="form-input" id="f-exclude" name="exclude" placeholder="senior, manager"></label>
+      <label class="check"><input type="checkbox" name="remote" value="1"> Remote only</label>
+      <fieldset class="sizes"><legend class="label">Company size</legend><div id="sizePills"></div></fieldset>
+      <button class="btn btn-main">Show jobs</button>
+    </div></details>
+  <details class="pop" id="resumePop"><summary class="pill" id="resumeLabel">Add resume</summary>
+    <div class="pop-box pop-wide">
+      <p id="resumeText"></p>
+      <label id="yearsWrap"><span class="label">Years of experience</span><input class="form-input" type="number" id="resumeYears" min="0" max="60" step="0.5"></label>
+      <input type="file" id="resumeFile" accept=".pdf,.docx,.txt" hidden>
+      <div class="actions"><button type="button" class="btn btn-main btn-sm" id="resumeUpload"></button><button type="button" class="btn btn-sm" id="resumeRemove">Remove</button></div>
+      <p class="field-error" id="resumeError" role="alert" hidden></p>
+    </div></details>
+</form>
+<p class="collecting" id="collecting" role="status" hidden><span></span> <button type="button" class="link" hidden>Show the new jobs</button></p>
+<div class="alert" id="findError" role="alert" hidden></div>
+<section class="frame frame-start" id="start"><div><h2>Search to fill this space</h2><p>Type a skill or job title. You'll only see jobs you can apply to on the company's own page or LinkedIn.</p></div></section>
+<div class="frame" id="frame" hidden>
+  <section class="list" aria-label="Results">
+    <div class="list-head"><p id="findSummary" role="status"><span id="findCount"></span></p>
+      <select id="sortBy" class="sort" aria-label="Sort by"><option value="company">Top companies first</option><option value="match">Best resume match</option><option value="relevant">Most relevant</option><option value="new">Newest</option></select></div>
+    <div id="jobList"></div>
+    <div class="more"><button type="button" class="btn" id="moreBtn" hidden>Load more jobs</button></div>
+  </section>
+  <article class="look" id="look" aria-label="Job details" hidden></article>
+</div>
+
+{{ tracked_links|json_script:"tracked-links" }}
+{{ resume.filename|default_if_none:""|json_script:"resume-name" }}
+{{ resume.years|json_script:"resume-years-value" }}
+{% if resume.file %}<span id="resume-has-file" hidden></span>{% endif %}
+<script>
+(function() {
+  var $ = function(id) { return document.getElementById(id); };
+  var form = $('findForm');
+  var tracked = new Set(JSON.parse($('tracked-links').textContent));
+  var USER = '{{ user.pk }}';
+  var FILTERS = 'find-filters-' + USER, RESULTS = 'find-results-v7-' + USER, VIEW = 'find-view-v2-' + USER;
+  // What is on screen: the filters that were run, the jobs, and the next-page cursor.
+  var state = { params: null, jobs: [], cursor: '', outside: 0, boards: [], total: 0, own: 0 };
+  var resume = null, csrf = document.querySelector('[name=csrfmiddlewaretoken]').value;
+  var SIZES = [['small', 'Small', 'under 200'], ['mid', 'Mid-size', '200–4,999'], ['large', 'Large', '5,000+'], ['', 'Size unknown', '']];
+
+  function store(area, key, value) { try { area.setItem(key, JSON.stringify(value)); } catch (e) {} }
+  function read(area, key) { try { return JSON.parse(area.getItem(key)); } catch (e) { return null; } }
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text) n.textContent = text;
+    return n;
+  }
+
+  var view = Object.assign({ sizes: SIZES.map(function(s) { return s[0]; }), sort: 'company' }, read(localStorage, VIEW));
+
+  function sizeOf(job) {
+    return !job.employees ? '' : job.employees < {{ small_below }} ? 'small' : job.employees < {{ large_from }} ? 'mid' : 'large';
+  }
+
+  // JSearch's logo first, then the logo lookup used on Applications, then the first letter.
+  function logo(job) {
+    var name = job.company || '?', sum = 0;
+    for (var ch of name) sum += ch.codePointAt(0);
+    var box = el('span', 'logo t' + sum % 6);
+    var urls = [job.logo, job.company && '/logo/' + encodeURIComponent(job.company) + '/'].filter(Boolean);
+    var img = el('img');
+    img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
+    function next() {
+      if (urls.length) img.src = urls.shift();
+      else box.textContent = name.charAt(0).toUpperCase();
+    }
+    img.addEventListener('error', next);
+    box.append(img); next();
+    return box;
+  }
+
+  function ring(m, big) {
+    var n = el('span', 'ring' + (big ? ' ring-lg' : '') + (m.overall >= 70 ? '' : m.overall >= 45 ? ' fair' : ' low'), m.overall + '%');
+    n.style.setProperty('--v', m.overall);
+    n.setAttribute('aria-label', m.overall + '% match'); n.setAttribute('role', 'img');
+    return n;
+  }
+  function tags(list, cls) {
+    var box = el('div', 'tags');
+    list.forEach(function(t) { box.append(el('span', 'tag ' + (cls || ''), t)); });
+    return box;
+  }
+  function setting(job) {
+    var a = job.arrangement.toLowerCase();
+    return job.remote || a === 'remote' ? 'Remote' : a === 'hybrid' ? 'Hybrid' : a ? 'In person' : '';
+  }
+  function posted(job) { return job.posted ? 'Posted ' + job.posted : ''; }
+
+  function card(job) {
+    var b = el('button', 'hit'), info = el('span');
+    b.type = 'button'; b.dataset.id = job.id;
+    b.setAttribute('aria-pressed', state.open === job.id);
+    var foot = el('span', 'hit-foot');
+    foot.append(el(job.salary_range ? 'b' : 'span', '', job.salary_range || 'Pay not listed'), el('span', '', posted(job)));
+    info.append(el('span', 'hit-title', job.title), el('span', 'hit-co', job.company),
+                el('span', 'hit-sub', [job.location, setting(job)].filter(Boolean).join(', ')), foot,
+                el('span', 'hit-on', job.platform));
+    b.append(logo(job), info);
+    var m = score(job);
+    if (m && m.overall !== null) b.append(ring(m));
+    b.addEventListener('click', function() { open(job, true); });
+    return b;
+  }
+
+  // A resume tailored to the job counts instead of the usual one.
+  function score(job) { return job.tailored ? job.tailored.match : resume && job.match ? job.match : null; }
+
+  async function saveTailored(job, fields, box) {
+    var fd = new FormData();
+    fd.append('id', job.id); fd.append('link', job.link); fd.append('needs', JSON.stringify(job.needs));
+    Object.keys(fields).forEach(function(k) { fd.append(k, fields[k]); });
+    var note = el('p', 'small muted', 'Checking your resume…');
+    note.setAttribute('role', 'status');
+    box.querySelectorAll('button').forEach(function(b) { b.disabled = true; });
+    box.append(note);
+    var data = await post('{% url "find_jobs_tailored" %}', fd).catch(function() { return { error: 'Could not reach the server.' }; });
+    if (data.error) {
+      box.querySelectorAll('button').forEach(function(b) { b.disabled = false; });
+      note.className = 'field-error'; note.textContent = data.error;
+      return;
+    }
+    job.tailored = data.tailored;
+    delete job.ats;
+    state.open = job.id; state.picked = true;
+    store(sessionStorage, RESULTS, state); render();
+  }
+
+  function tailorBox(job) {
+    var box = el('div', 'tailor'), input = el('input');
+    input.type = 'file'; input.accept = '.pdf,.docx'; input.hidden = true;
+    input.setAttribute('aria-label', 'Tailored resume');
+    input.addEventListener('change', function() { if (input.files[0]) saveTailored(job, { resume: input.files[0] }, box); });
+    var pick = el('button', 'btn btn-sm', job.tailored ? 'Try another version' : 'Use a tailored resume');
+    pick.type = 'button'; pick.addEventListener('click', function() { input.click(); });
+    if (job.tailored) {
+      var was = resume && job.match && job.match.overall !== null ? '. Your usual resume scores ' + job.match.overall + '%.' : '.';
+      var p = el('p', 'small');
+      p.append('Scored with ', el('b', '', job.tailored.filename), was + (job.link && tracked.has(job.link) ? ' You already track this job. To save this version there, open the application and choose Replace it.' : ' Track will attach this one.'));
+      var drop = el('button', 'link small', 'Go back to my usual resume');
+      drop.type = 'button'; drop.addEventListener('click', function() { saveTailored(job, { action: 'remove' }, box); });
+      box.append(p, pick, drop);
+    } else box.append(pick);
+    box.append(input);
+    return box;
+  }
+
+  function fit(job) {
+    var m = score(job);
+    var box = el('section', 'fit');
+    box.append(el('h3', '', 'Resume match'));
+    if (!m || m.overall === null) {
+      box.append(el('p', 'muted', m && job.partial ? (failed[job.id] ? "This can't be scored without the posting." : 'Reading the posting…') : m ? "This posting doesn't list enough to compare." : 'Add a resume to see how well you match.'), tailorBox(job));
+      return box;
+    }
+    var top = el('div', 'fit-top'), lines = el('div', 'fit-lines');
+    top.append(ring(m, true), lines);
+    [['Skills', m.matched.length + ' of ' + (m.matched.length + m.missing.length)],
+     m.years_wanted !== null && ['Experience', m.experience === null ? 'Add your years' : m.experience >= 100 ? 'Meets it' : 'Short'],
+     m.education !== null && ['Education', m.education >= 100 ? 'Meets it' : 'Below']].filter(Boolean).forEach(function(l) {
+      var line = el('div', 'fit-line'); line.append(el('span', '', l[0]), el('b', '', l[1])); lines.append(line);
+    });
+    box.append(top, tailorBox(job));
+    if (m.matched.length) box.append(el('h4', '', 'On your resume'), tags(m.matched, 'yes'));
+    if (m.missing.length) box.append(el('h4', '', 'Not on your resume'), tags(m.missing, 'no'));
+    return box;
+  }
+
+  function ats(job) {
+    var box = el('section', 'fit ats'), a = job.ats;
+    box.append(el('h3', '', 'ATS score by AI'));
+    if (a) {
+      var top = el('div', 'fit-top'), lines = el('div', 'fit-lines');
+      top.append(ring(a, true), lines);
+      [['Keywords', a.keywords], ['Experience', a.experience], ['Job title', a.title], ['Format', a.format]].forEach(function(l) {
+        var line = el('div', 'fit-line'); line.append(el('span', '', l[0]), el('b', '', l[1] + '%')); lines.append(line);
+      });
+      box.append(top, el('p', 'small ats-note', a.summary));
+      if (a.fixes.length) box.append(list('Fix first', a.fixes, 'points small'));
+      if (a.format_problems.length) box.append(list('Format problems', a.format_problems, 'points small'));
+      if (a.missing.length) box.append(el('h4', '', 'Terms to add if true for you'), tags(a.missing, 'no'));
+      box.append(el('p', 'small muted ats-note', 'An AI estimate for ' + a.filename + '. Companies set up their systems differently, so real results vary.'));
+      return box;
+    }
+    if (!resume && !job.tailored) { box.append(el('p', 'muted', 'Add a resume to check it against this job.')); return box; }
+    if (job.partial) { box.append(el('p', 'muted', failed[job.id] ? "This can't be checked without the posting." : 'Reading the posting…')); return box; }
+    var go = el('button', 'btn btn-sm', 'Check my resume'), note = el('p', 'small muted', 'Sends your resume text and this posting to Groq, without your email, phone or links.');
+    go.type = 'button'; note.setAttribute('role', 'status');
+    go.addEventListener('click', async function() {
+      go.disabled = true; go.textContent = 'Checking…';
+      var data = await post('{% url "find_jobs_ats" %}', { id: job.id, link: job.link, title: job.title, company: job.company, description: job.description })
+        .catch(function() { return { error: 'Could not reach the server.' }; });
+      if (data.error) { go.disabled = false; go.textContent = 'Check my resume'; note.className = 'field-error'; note.textContent = data.error; return; }
+      job.ats = data.ats;
+      store(sessionStorage, RESULTS, state);
+      if (box.isConnected) box.replaceWith(ats(job));
+    });
+    box.append(go, note);
+    return box;
+  }
+
+  function list(title, items, cls) {
+    var box = el('section', cls), ul = el('ul');
+    items.forEach(function(t) { ul.append(el('li', '', t.replace(/^[\s•*-]+/, ''))); });
+    box.append(el('h4', '', title), ul);
+    return box;
+  }
+
+  function about(job) {
+    var box = el('section', 'about'), head = el('div', 'about-head'), body = el('div');
+    head.append(el('h3', '', 'About the job'));
+    box.append(head, body);
+    var summary = job.requirements.length || job.duties.length;
+    function show(full) {
+      body.replaceChildren();
+      if (job.partial) body.append(el('p', 'muted', failed[job.id] || 'Loading the full posting…'));
+      else if (full || !summary) body.append(el('div', 'job-desc', job.description || 'No description was given. Open the posting to read more.'));
+      else {
+        if (job.requirements.length) body.append(list('Requirements', job.requirements, 'points'));
+        if (job.duties.length) body.append(list('Responsibilities', job.duties, 'points'));
+      }
+    }
+    if (summary && job.description) {
+      var seg = el('div', 'seg');
+      [['Summary', false], ['Full posting', true]].forEach(function(o) {
+        var b = el('button', '', o[0]);
+        b.type = 'button';
+        b.addEventListener('click', function() { view.full = o[1]; store(localStorage, VIEW, view); mark(); show(o[1]); });
+        seg.append(b);
+      });
+      var mark = function() { Array.from(seg.children).forEach(function(b, i) { var on = !!view.full === !!i; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on); }); };
+      mark(); head.append(seg);
+    }
+    show(view.full);
+    return box;
+  }
+
+  function glance(job) {
+    var box = el('section'), dl = el('dl', 'facts'), n = job.needs;
+    var levels = { entry: 'Entry level', junior: 'Junior', mid: 'Mid level', senior: 'Senior', lead: 'Lead', executive: 'Executive', intern: 'Internship' };
+    [['Experience', [levels[job.seniority.toLowerCase()], n.years ? n.years + (n.years === 1 ? ' year' : ' years') : ''].filter(Boolean).join(', ')],
+     ['Education', ['', 'High school', 'Associate', 'Bachelor', 'Master', 'Doctorate'][n.degree || 0]],
+     ['Company size', job.employees ? 'About ' + job.employees.toLocaleString() + ' people' : ''],
+     ['You apply on', job.platform]].forEach(function(f) { if (f[1]) dl.append(el('dt', '', f[0]), el('dd', '', f[1])); });
+    if (!dl.children.length) return '';
+    box.append(el('h3', '', 'At a glance'), dl);
+    return box;
+  }
+
+  // Some systems list jobs without their descriptions, so get one when the job is opened.
+  var loading = {}, failed = {};
+  async function complete(job) {
+    if (!job.partial || loading[job.id] || failed[job.id]) return;
+    loading[job.id] = true;
+    var data = await fetch('/find-jobs/posting/' + job.id.split('-').pop() + '/').then(function(r) { return r.json(); }).catch(function() { return {}; });
+    delete loading[job.id];
+    if (data.job) { delete data.job.score; Object.assign(job, data.job); }
+    else failed[job.id] = data.error || "The description couldn't be loaded. Open the posting to read it.";
+    store(sessionStorage, RESULTS, state);
+    if (state.jobs.includes(job)) { if (state.open === job.id) open(job); if (data.job) addMatches(); }
+  }
+
+  function open(job, byUser) {
+    complete(job);
+    var look = $('look'), moved = state.open !== job.id;
+    state.open = job.id;
+    document.querySelectorAll('.hit').forEach(function(h) { h.setAttribute('aria-pressed', h.dataset.id === job.id); });
+    var close = el('button', 'btn btn-sm look-close', 'Back to results');
+    close.type = 'button'; close.addEventListener('click', shut);
+    var top = el('div', 'look-top'), co = el('div', 'look-co'), go = el('div', 'look-go');
+    co.append(logo(job), el('b', '', job.company));
+    var done = job.link && tracked.has(job.link);
+    var tr = el('button', 'btn', done ? 'Tracked' : 'Track');
+    tr.type = 'button'; tr.disabled = !!done;
+    tr.addEventListener('click', function() {
+      store(sessionStorage, 'track-job', job);
+      window.location.href = '{% url "add_application" %}?from=search' + (job.tailored ? '&tailored=' + job.tailored.pk : '');
+    });
+    go.append(tr);
+    if (job.link) {
+      var a = el('a', 'btn btn-main', 'Apply on ' + (job.platform === 'Company site' ? 'company site' : job.platform));
+      a.href = job.link; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      go.append(a);
+    }
+    top.append(co, go);
+    var cols = el('div', 'look-cols'), side = el('aside', 'look-side');
+    side.append(fit(job), ats(job));
+    side.append(glance(job));
+    if (job.benefits.length) side.append(list('Benefits', job.benefits, 'perks'));
+    cols.append(about(job), side);
+    look.replaceChildren(close, top, el('h2', '', job.title), el('p', 'muted', posted(job)),
+      tags([job.type_label, job.location, job.salary_range, setting(job)].filter(Boolean)), cols);
+    look.hidden = false;
+    if (moved) look.scrollTop = 0;
+    if (byUser) { state.picked = true; look.classList.add('open'); if (matchMedia('(max-width: 960px)').matches) { document.body.style.overflow = 'hidden'; close.focus(); } }
+  }
+  function shut() {
+    if (!$('look').classList.contains('open')) return;
+    $('look').classList.remove('open'); document.body.style.overflow = '';
+    var h = document.querySelector('.hit[aria-pressed=true]'); if (h) h.focus();
+  }
+  document.addEventListener('keydown', function(e) { if (e.key === 'Escape') shut(); });
+
+  // "indeed.com, dice.com and 2 other sites"
+  function sites(boards) {
+    var names = Array.from(new Set(boards.filter(Boolean))), rest = names.length - 2;
+    return !names.length ? 'other job boards' : names.slice(0, 2).join(rest > 0 ? ', ' : ' and ') + (rest > 0 ? ' and ' + rest + (rest === 1 ? ' other site' : ' other sites') : '');
+  }
+
+  function render() {
+    var by = {
+      match: function(j) { var m = score(j); return m && m.overall !== null ? m.overall : -1; },
+      relevant: function(j) { return j.score; },
+      // Lists of top, well-known and agency employers come from the server; everyone else goes by size.
+      company: function(j) { return j.tier === 3 ? 4 : j.tier === 2 ? 3 : j.tier === 0 ? 0 : j.tier === 1 || sizeOf(j) === 'large' ? 2 : 1; },
+      new: function(j) { return j.posted_ts; }
+    };
+    var first = by[view.sort] || by.company;
+    if (view.sort === 'match' && !resume) first = by.company;
+    var all = state.jobs.slice().sort(function(a, b) { return first(b) - first(a) || by.match(b) - by.match(a) || b.score - a.score || by.new(b) - by.new(a); });
+    // Update the checkboxes in place so keyboard focus isn't lost.
+    if (!$('sizePills').children.length) {
+      SIZES.forEach(function(s) {
+        var l = el('label', 'check'), box = el('input'), text = el('span');
+        box.type = 'checkbox'; box.value = s[0];
+        box.addEventListener('change', function() {
+          view.sizes = Array.from($('sizePills').querySelectorAll('input:checked')).map(function(b) { return b.value; });
+          store(localStorage, VIEW, view); render();
+        });
+        l.append(box, text); $('sizePills').append(l);
+      });
+    }
+    $('sizePills').querySelectorAll('input').forEach(function(box, i) {
+      var n = all.filter(function(j) { return sizeOf(j) === box.value; }).length, s = SIZES[i];
+      box.checked = view.sizes.includes(box.value);
+      box.nextSibling.textContent = s[1] + (s[2] ? ', ' + s[2] : '') + (state.jobs.length ? ' (' + n + ')' : '');
+    });
+    $('sortBy').value = view.sort;
+    $('sortBy').options[1].disabled = !resume;
+    if (!resume && view.sort === 'match') $('sortBy').value = 'company';
+    var sorted = all.filter(function(j) { return view.sizes.includes(sizeOf(j)); });
+    var offSize = all.filter(function(j) { return !view.sizes.includes(sizeOf(j)); }).length;
+    var shown = sorted;
+    $('jobList').replaceChildren.apply($('jobList'), shown.map(card));
+    $('start').hidden = !!state.params;
+    $('frame').hidden = !state.params;
+    $('frame').classList.toggle('frame-none', !shown.length);
+    // Keep the open job open, or show the first one.
+    var current = (state.picked && shown.find(function(j) { return j.id === state.open; })) || shown[0];
+    if (current) open(current); else { $('look').hidden = true; shut(); }
+    var left = [offSize && offSize + ' hidden by company size', state.outside && state.outside + ' outside your dates',
+                state.boards.length && state.boards.length + ' on ' + sites(state.boards)].filter(Boolean).join(', ');
+    var more = Math.max(state.total - state.own, 0);
+    $('findCount').textContent = (more ? 'Showing ' + shown.length + ' of ' + (state.total + shown.length - Math.min(state.own, shown.length)).toLocaleString() + ' jobs' : shown.length ? shown.length + (shown.length === 1 ? ' job' : ' jobs') : 'No jobs to show') +
+      (left ? '. Left out: ' + left : '') + '.' +
+      (shown.length ? '' : state.cursor ? ' Load more to keep looking.' : ' Try other keywords or a wider date range.') +
+      (state.notice ? ' ' + state.notice : '');
+    $('moreBtn').hidden = !state.cursor;
+  }
+
+  async function post(url, body) {
+    var isForm = body instanceof FormData;
+    var res = await fetch(url, { method: 'POST', body: isForm ? body : JSON.stringify(body),
+      headers: Object.assign({ 'X-CSRFToken': csrf }, isForm ? {} : { 'Content-Type': 'application/json' }) });
+    return res.json().catch(function() { return { error: 'Something went wrong. Refresh the page and try again.' }; });
+  }
+
+  // Scores and company sizes arrive after the jobs, so results show without waiting.
+  async function addMatches() {
+    if (!state.jobs.length) return;
+    var jobs = state.jobs;
+    var data = await post('{% url "find_jobs_match" %}', { jobs: jobs.map(function(j) { return { id: j.id, link: j.link, needs: j.needs }; }) }).catch(function() { return {}; });
+    if (!data.matches) return;
+    jobs.forEach(function(j) { j.match = data.matches[j.id]; j.tailored = data.tailored[j.id]; });
+    if (jobs === state.jobs) { store(sessionStorage, RESULTS, state); render(); }
+  }
+  async function addSizes() {
+    var jobs = state.jobs, need = jobs.filter(function(j) { return !j.employees && !j.sized; }).slice(0, 50);
+    if (!need.length) return;
+    var data = await post('{% url "find_jobs_company_sizes" %}', { companies: need.map(function(j) { return { name: j.company, website: j.website }; }) }).catch(function() { return {}; });
+    if (!data.sizes) return;
+    need.forEach(function(j) { if (j.company in data.sizes) { j.employees = data.sizes[j.company]; j.sized = true; } });
+    if (jobs === state.jobs) { store(sessionStorage, RESULTS, state); render(); }
+  }
+
+  function setResume(r) {
+    resume = r && r.filename ? r : null;
+    $('resumeText').replaceChildren();
+    $('resumeLabel').textContent = resume ? 'Resume added' : 'Add resume';
+    if (resume) $('resumeText').append('Matching against ', el('b', '', resume.filename));
+    else $('resumeText').append('Add your resume to see how well each job matches it. A copy is attached to every application you track.');
+    if (resume) $('resumeText').append(resume.file ? '. A copy is attached to every application you track.' : '. Upload it again to attach it to applications automatically.');
+    $('yearsWrap').hidden = $('resumeRemove').hidden = !resume;
+    $('resumeYears').value = resume && resume.years !== null ? resume.years : '';
+    $('resumeUpload').textContent = resume ? 'Replace' : 'Upload resume';
+  }
+  async function saveResume(fields) {
+    var fd = new FormData();
+    Object.keys(fields).forEach(function(k) { fd.append(k, fields[k]); });
+    $('resumeError').hidden = true;
+    $('resumeUpload').disabled = true;
+    var data = await post('{% url "find_jobs_resume" %}', fd).catch(function() { return { error: 'Could not reach the server.' }; });
+    $('resumeUpload').disabled = false;
+    if (data.error) { $('resumeError').textContent = data.error; $('resumeError').hidden = false; return; }
+    if (fields.action !== 'years') state.jobs.forEach(function(j) { delete j.ats; });
+    setResume(data.resume); render(); addMatches();
+  }
+  $('resumeUpload').addEventListener('click', function() { $('resumeFile').click(); });
+  $('resumeFile').addEventListener('change', function() {
+    if (this.files[0]) saveResume({ action: 'upload', resume: this.files[0] });
+    this.value = '';
+  });
+  $('resumeYears').addEventListener('change', function() { saveResume({ action: 'years', years: this.value }); });
+  $('resumeRemove').addEventListener('click', function() { saveResume({ action: 'remove' }); });
+  $('sortBy').addEventListener('change', function() {
+    view.sort = this.value; store(localStorage, VIEW, view);
+    // With more matches than are loaded, the new order has to come from the server.
+    if (state.params && state.total > state.own) run(state.params); else render();
+  });
+
+  // While Trackr is collecting jobs, say how far it has got.
+  var seenJobs = null, waits = 0;
+  async function watch() {
+    var p = await fetch('{% url "find_jobs_progress" %}').then(function(r) { return r.json(); }).catch(function() { return null; });
+    if (!p) return;
+    if (seenJobs === null) seenJobs = p.jobs;
+    var line = $('collecting'), again = line.querySelector('button'), added = p.jobs - seenJobs;
+    line.hidden = !p.running && !(added > 0 && state.params);
+    line.querySelector('span').textContent = p.running
+      ? 'Collecting jobs from company sites: ' + p.done.toLocaleString() + ' of ' + (p.total || 0).toLocaleString() + ' companies checked, ' + p.jobs.toLocaleString() + ' jobs saved.'
+      : 'Finished collecting. ' + p.jobs.toLocaleString() + ' jobs saved.';
+    again.hidden = !(added > 0 && state.params);
+    again.onclick = function() { seenJobs = p.jobs; again.hidden = true; run(state.params); };
+    // Collecting takes a moment to start.
+    if (p.running || (p.due && waits++ < 3)) setTimeout(watch, p.running ? 5000 : 2500);
+  }
+  setTimeout(watch, 600);
+
+  function showDateInputs() {
+    var v = $('f-date').value;
+    $('daysWrap').hidden = v !== 'days';
+    $('fromWrap').hidden = $('toWrap').hidden = v !== 'range';
+  }
+  $('f-date').addEventListener('change', showDateInputs);
+
+  async function run(params, cursor) {
+    var q = new URLSearchParams(params);
+    q.set('sort', view.sort);
+    if (cursor) q.set('cursor', cursor);
+    $('findBtn').disabled = $('moreBtn').disabled = true;
+    $('findBtn').textContent = 'Searching…';
+    $('findError').hidden = true;
+    try {
+      var res = await fetch('{% url "find_jobs_search" %}?' + q);
+      var data = await res.json().catch(function() { return { error: 'Something went wrong. Refresh the page and try again.' }; });
+      if (data.error) throw new Error(data.error);
+      var jobs = cursor ? state.jobs.slice() : [];
+      var ids = new Set(jobs.map(function(j) { return j.id; }));
+      data.jobs.forEach(function(j) { if (!ids.has(j.id)) { ids.add(j.id); jobs.push(j); } });
+      state = { params: params, jobs: jobs, cursor: data.cursor,
+                outside: (cursor ? state.outside : 0) + data.outside_dates, boards: (cursor ? state.boards : []).concat(data.other_boards),
+                // How many matches are in Trackr's own collection, and how many of them are loaded.
+                total: data.total === null ? state.total : data.total, notice: data.notice,
+                own: (cursor ? state.own : 0) + (data.total === null ? 0 : Math.min(50, data.total - (cursor ? state.own : 0))), open: cursor ? state.open : null, picked: !!cursor && state.picked };
+      store(sessionStorage, RESULTS, state);
+      render();
+      addMatches(); addSizes();
+    } catch (e) {
+      $('findError').textContent = e.message;
+      $('findError').hidden = false;
+    }
+    $('findBtn').disabled = $('moreBtn').disabled = false;
+    $('findBtn').textContent = 'Search';
+  }
+
+  form.addEventListener('submit', function(e) {
+    e.preventDefault();
+    var params = Object.fromEntries(new FormData(form));
+    store(localStorage, FILTERS, params);
+    $('morePop').open = false;
+    run(params);
+  });
+  $('moreBtn').addEventListener('click', function() { run(state.params, state.cursor); });
+
+  var saved = read(localStorage, FILTERS);
+  if (saved) Array.from(form.elements).forEach(function(i) {
+    if (i.type === 'checkbox') i.checked = !!saved[i.name];
+    else if (i.name && i.name in saved) i.value = saved[i.name];
+  });
+  // Show how many of the tucked-away filters are on, and when a search is out of date.
+  function noteFilters() {
+    var n = ['f-level', 'f-exclude'].filter(function(id) { return $(id).value.trim(); }).length +
+      (form.elements.remote.checked ? 1 : 0) + (view.sizes.length < SIZES.length ? 1 : 0);
+    $('moreCount').hidden = !n; $('moreCount').textContent = n;
+    var now = JSON.stringify(Object.fromEntries(new FormData(form)));
+    $('findBtn').textContent = state.params && now !== JSON.stringify(state.params) ? 'Update' : 'Search';
+  }
+  form.addEventListener('input', noteFilters);
+  showDateInputs();
+  setResume({ filename: JSON.parse($('resume-name').textContent), years: JSON.parse($('resume-years-value').textContent), file: !!$('resume-has-file') });
+  // Coming back from Track shows the same results without using another request.
+  var last = read(sessionStorage, RESULTS);
+  if (last && last.params) { state = last; addMatches(); addSizes(); }
+  render(); noteFilters();
+})();
+</script>
+{% endblock %}

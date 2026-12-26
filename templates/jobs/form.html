@@ -1,170 +1,59 @@
 {% extends 'app_base.html' %}
-{% block title %}{{ title }} — Trackr{% endblock %}
-{% block topbar_title %}{{ title }}{% endblock %}
-{% block extra_css %}
-<style>
-.form-wrap { width: 100%; }
-.form-card { background: var(--white); border: 1px solid var(--border); border-radius: var(--radius); padding: 2rem; margin-top: 1rem; box-shadow: var(--shadow); }
-.form-grid { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 1.25rem; }
-.full { grid-column: 1/-1; }
-.form-footer { display: flex; gap: 0.75rem; margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--border); }
-.error-text { font-size: 0.72rem; color: var(--red); margin-top: 3px; }
-.file-zone { border: 1.5px dashed var(--border); border-radius: var(--radius-sm); padding: 1.5rem; text-align: center; cursor: pointer; transition: all 0.15s; position: relative; background: var(--grey4); }
-.file-zone:hover { border-color: var(--black); background: var(--grey35); }
-.file-zone input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
-.file-zone-label { font-size: 0.825rem; font-weight: 600; color: var(--text2); margin-bottom: 3px; }
-.file-zone-hint { font-size: 0.72rem; color: var(--muted); }
-.existing-file { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--blue-bg); border: 1px solid var(--blue-bd); border-radius: var(--radius-sm); font-size: 0.75rem; color: var(--blue); margin-top: 8px; }
-.existing-file a { color: var(--blue); font-weight: 600; text-decoration: none; }
-
-/* AUTOFILL SECTION */
-.scrape-bar { background: var(--black); border-radius: var(--radius); padding: 1.25rem 1.5rem; margin-bottom: 1.5rem; display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; position: relative; overflow: hidden; }
-.scrape-bar::before { content: ''; position: absolute; inset: 0; background-image: radial-gradient(circle, rgba(255,255,255,0.04) 1px, transparent 1px); background-size: 22px 22px; }
-.scrape-bar > * { position: relative; z-index: 1; }
-.scrape-bar-label { font-size: 0.9rem; font-weight: 600; color: white; white-space: nowrap; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; }
-.scrape-bar-label::before { content: ''; width: 8px; height: 8px; background: var(--primary); border-radius: 50%; flex-shrink: 0; }
-.scrape-tabs { display: flex; gap: 3px; background: rgba(255,255,255,0.08); border-radius: 6px; padding: 3px; flex-shrink: 0; }
-.scrape-tab { background: none; border: none; color: rgba(255,255,255,0.45); font-family: var(--font-body); font-size: 0.75rem; font-weight: 500; padding: 5px 12px; border-radius: 4px; cursor: pointer; transition: all 0.12s; }
-.scrape-tab.active { background: var(--primary); color: var(--black); font-weight: 600; }
-.scrape-mode { display: flex; align-items: center; gap: 0.75rem; flex: 1; min-width: 0; }
-.scrape-input-wrap { flex: 1; min-width: 200px; }
-.scrape-input { width: 100%; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); border-radius: var(--radius-sm); color: white; font-family: var(--font-body); font-size: 0.875rem; padding: 9px 14px; outline: none; transition: all 0.15s; }
-.scrape-input::placeholder { color: rgba(255,255,255,0.3); }
-.scrape-input:focus { border-color: var(--primary); background: rgba(255,255,255,0.1); }
-.scrape-textarea { flex: 1; min-width: 200px; height: 70px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); border-radius: var(--radius-sm); color: white; font-family: var(--font-body); font-size: 0.8rem; padding: 8px 12px; outline: none; resize: none; transition: all 0.15s; }
-.scrape-textarea::placeholder { color: rgba(255,255,255,0.3); }
-.scrape-textarea:focus { border-color: var(--primary); }
-.scrape-btn { background: var(--primary); color: var(--black); border: none; border-radius: var(--radius-sm); padding: 9px 18px; font-family: var(--font-body); font-size: 0.825rem; font-weight: 600; cursor: pointer; transition: all 0.15s; white-space: nowrap; display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
-.scrape-btn:hover { background: var(--coral-dark); }
-.scrape-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.scrape-status { font-size: 0.78rem; color: rgba(255,255,255,0.5); white-space: nowrap; }
-.scrape-status.success { color: rgb(227,255,143); }
-.scrape-status.error { color: #f87171; }
-.spinner { width: 14px; height: 14px; border: 2px solid rgba(34,36,42,0.3); border-top-color: var(--black); border-radius: 50%; animation: spin 0.7s linear infinite; display: none; }
-@keyframes spin { to { transform: rotate(360deg); } }
-
-@media(max-width:700px){ .form-grid { grid-template-columns: 1fr 1fr; } }
-@media(max-width:480px){ .form-grid { grid-template-columns: 1fr; } }
-</style>
-{% endblock %}
+{% block title %}{% if app %}Edit application{% else %}Add application{% endif %} | Trackr{% endblock %}
 {% block page_content %}
-<div class="form-wrap">
-  <p class="text-xs text-muted mb-2">
-    <a href="{% url 'application_list' %}" style="color:var(--muted);text-decoration:none;">Applications</a> / {{ title }}
-  </p>
-
-  <div class="scrape-bar anim-fade-up">
-    <span class="scrape-bar-label">Autofill</span>
-    <div class="scrape-tabs">
-      <button type="button" class="scrape-tab active" id="tabUrl">From URL</button>
-      <button type="button" class="scrape-tab" id="tabPaste">Paste Text</button>
-    </div>
-
-    <div id="modeUrl" class="scrape-mode">
-      <div class="scrape-input-wrap">
-        <input type="url" id="scrapeUrl" class="scrape-input" placeholder="Paste job URL (Greenhouse, Lever, Workday, company sites…)">
-      </div>
-      <button type="button" id="scrapeBtn" class="scrape-btn">
-        <div class="spinner" id="scrapeSpinner"></div>
-        <span id="scrapeBtnText">Fetch</span>
-      </button>
-    </div>
-
-    <div id="modePaste" class="scrape-mode" style="display:none;flex:1;">
-      <textarea id="pasteText" class="scrape-textarea" placeholder="Paste the full job description text here, then click Extract…"></textarea>
-      <button type="button" id="parseBtn" class="scrape-btn">Extract</button>
-    </div>
-
-    <span class="scrape-status" id="scrapeStatus"></span>
+<div class="page-head"><h1>{% if app %}Edit {{ app.company }}{% else %}Add application{% endif %}</h1></div>
+<section class="magic">
+  <div class="panel-head" style="margin:0"><h2>Skip the typing</h2><div class="seg" role="group" aria-label="Fill in from"><button type="button" class="active" aria-pressed="true" data-mode="modeUrl">Link</button><button type="button" aria-pressed="false" data-mode="modePaste">Text</button></div></div>
+  <p>Drop in the job posting and Trackr fills in the rest.</p>
+  <div id="modeUrl" class="magic-row"><input type="url" id="scrapeUrl" class="form-input" aria-label="Link to the job posting" placeholder="Link to the job posting"><button type="button" id="scrapeBtn" class="btn btn-lime btn-lg"><span id="scrapeBtnText">Fill in from link</span></button></div>
+  <div id="modePaste" class="magic-row" hidden><textarea id="pasteText" class="form-textarea" aria-label="Job description text" placeholder="Paste the job description"></textarea><button type="button" id="parseBtn" class="btn btn-lime btn-lg">Fill in from text</button></div>
+  <p class="autofill-status" id="scrapeStatus" role="status"></p>
+</section>
+<form method="post" enctype="multipart/form-data" id="appForm" class="split">
+  {% csrf_token %}
+  <div class="stack">
+    {% for e in form.non_field_errors %}<div class="alert">{{ e }}</div>{% endfor %}
+    <section class="panel"><h2>The job</h2><div class="fields">
+<div><label class="label" for="{{ form.job_title.id_for_label }}">Job title</label>{{ form.job_title }}{% for e in form.job_title.errors %}<p class="field-error">{{ e }}</p>{% endfor %}</div>
+<div><label class="label" for="{{ form.company.id_for_label }}">Company</label>{{ form.company }}{% for e in form.company.errors %}<p class="field-error">{{ e }}</p>{% endfor %}</div>
+<div><label class="label" for="{{ form.location.id_for_label }}">Location</label>{{ form.location }}{% for e in form.location.errors %}<p class="field-error">{{ e }}</p>{% endfor %}</div>
+<div><label class="label" for="{{ form.salary_range.id_for_label }}">Salary range</label>{{ form.salary_range }}{% for e in form.salary_range.errors %}<p class="field-error">{{ e }}</p>{% endfor %}</div>
+<div><label class="label" for="{{ form.employment_type.id_for_label }}">Job type</label>{{ form.employment_type }}{% for e in form.employment_type.errors %}<p class="field-error">{{ e }}</p>{% endfor %}</div>
+<div><label class="label" for="{{ form.job_link.id_for_label }}">Link to posting</label>{{ form.job_link }}{% for e in form.job_link.errors %}<p class="field-error">{{ e }}</p>{% endfor %}</div>
+<div class="full"><label class="label" for="{{ form.description.id_for_label }}">Description</label>{{ form.description }}{% for e in form.description.errors %}<p class="field-error">{{ e }}</p>{% endfor %}</div>
+    </div></section>
   </div>
-
-  <div class="form-card anim-fade-up d1">
-    <form method="post" enctype="multipart/form-data" id="appForm">
-      {% csrf_token %}
-      <div class="form-grid">
-        <div class="form-group">
-          <label class="form-label">Job Title *</label>
-          {{ form.job_title }}
-          {% if form.job_title.errors %}<div class="error-text">{{ form.job_title.errors.0 }}</div>{% endif %}
-        </div>
-        <div class="form-group">
-          <label class="form-label">Company *</label>
-          {{ form.company }}
-          {% if form.company.errors %}<div class="error-text">{{ form.company.errors.0 }}</div>{% endif %}
-        </div>
-        <div class="form-group">
-          <label class="form-label">Location</label>
-          {{ form.location }}
-        </div>
-        <div class="form-group">
-          <label class="form-label">Salary range</label>
-          {{ form.salary_range }}
-        </div>
-        <div class="form-group">
-          <label class="form-label">Employment type</label>
-          {{ form.employment_type }}
-        </div>
-        <div class="form-group">
-          <label class="form-label">Job Link</label>
-          {{ form.job_link }}
-        </div>
-        <div class="form-group">
-          <label class="form-label">Status</label>
-          {{ form.status }}
-        </div>
-        <div class="form-group">
-          <label class="form-label">Date Applied</label>
-          {{ form.applied_date }}
-          {% if form.applied_date.errors %}<div class="error-text">{{ form.applied_date.errors.0 }}</div>{% endif %}
-        </div>
-        <div class="form-group full">
-          <label class="form-label">Resume</label>
-          <div class="file-zone" id="fileZone">
-            {{ form.resume }}
-            <div class="file-zone-label" id="fileName">Click to upload your resume</div>
-            <div class="file-zone-hint">PDF, DOC, or DOCX</div>
-          </div>
-          {% if app.resume %}
-          <div class="existing-file">
-            Resume on file —
-            <a href="{% url 'view_resume' app.pk %}">View</a> ·
-            <a href="{% url 'download_resume' app.pk %}">Download</a>
-          </div>
-          {% endif %}
-        </div>
-        <div class="form-group full">
-          <label class="form-label">Description <span style="color:var(--muted);font-weight:400;font-size:0.7rem;">optional</span></label>
-          {{ form.description }}
-        </div>
-        <div class="form-group full">
-          <label class="form-label">Notes <span style="color:var(--muted);font-weight:400;font-size:0.7rem;">optional</span></label>
-          {{ form.notes }}
-        </div>
-      </div>
-      <div class="form-footer">
-        <button type="submit" class="btn btn-coral">{% if app %}Save changes{% else %}Add application{% endif %}</button>
-        <a href="{% url 'application_list' %}" class="btn btn-outline">Cancel</a>
-      </div>
-    </form>
-  </div>
-</div>
+  <aside class="stack save">
+    <section class="panel"><h2>Your side</h2><div class="fields" style="grid-template-columns:1fr">
+<div><label class="label" for="{{ form.status.id_for_label }}">Status</label>{{ form.status }}{% for e in form.status.errors %}<p class="field-error">{{ e }}</p>{% endfor %}</div>
+<div><label class="label" for="{{ form.applied_date.id_for_label }}">Date applied</label>{{ form.applied_date }}{% for e in form.applied_date.errors %}<p class="field-error">{{ e }}</p>{% endfor %}</div>
+<div><label class="label" for="{{ form.resume.id_for_label }}">Resume you sent</label>
+        {% if saved_resume %}<label class="check" style="margin-bottom:12px"><input type="checkbox" name="use_saved" id="useSaved" value="1" {% if use_saved %}checked{% endif %}><span>Attach <b>{{ saved_resume.filename }}</b>{% if is_tailored %}, tailored to this job{% endif %}</span></label>{% if is_tailored %}<input type="hidden" name="tailored" value="{{ saved_resume.pk }}">{% endif %}{% endif %}
+        <div class="file">{{ form.resume }}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M9 12h6M9 16h6"/></svg><b id="fileName">{% if saved_resume %}Or use a different file{% else %}Choose or drop a file{% endif %}</b><span class="small muted">PDF, DOC or DOCX</span></div>
+        {% if app.resume %}<p class="small" style="margin-top:8px"><a href="{% url 'view_resume' app.pk %}">View the saved one</a>. A new file replaces it.</p>{% endif %}
+        {% for e in form.resume.errors %}<p class="field-error">{{ e }}</p>{% endfor %}</div>
+<div><label class="label" for="{{ form.notes.id_for_label }}">Notes</label>{{ form.notes }}{% for e in form.notes.errors %}<p class="field-error">{{ e }}</p>{% endfor %}</div>
+    </div></section>
+    <div><button type="submit" class="btn btn-main btn-lg" style="margin:0">{% if app %}Save changes{% else %}Add application{% endif %}</button><a href="{% url 'application_list' %}" class="btn">Cancel</a></div>
+  </aside>
+</form>
 
 <script>
 document.querySelector('input[type=file]').addEventListener('change', function() {
-  if(this.files[0]) document.getElementById('fileName').textContent = this.files[0].name;
+  if(!this.files[0]) return;
+  document.getElementById('fileName').textContent = this.files[0].name;
+  const saved = document.getElementById('useSaved');
+  if (saved) saved.checked = false;
 });
 
-document.getElementById('tabUrl').addEventListener('click', function() {
-  document.getElementById('modeUrl').style.display = 'flex';
-  document.getElementById('modePaste').style.display = 'none';
-  this.classList.add('active');
-  document.getElementById('tabPaste').classList.remove('active');
-});
-document.getElementById('tabPaste').addEventListener('click', function() {
-  document.getElementById('modePaste').style.display = 'flex';
-  document.getElementById('modeUrl').style.display = 'none';
-  this.classList.add('active');
-  document.getElementById('tabUrl').classList.remove('active');
+document.querySelectorAll('[data-mode]').forEach(function(btn) {
+  btn.addEventListener('click', function() {
+    document.querySelectorAll('[data-mode]').forEach(function(b) {
+      b.classList.toggle('active', b === btn);
+      b.setAttribute('aria-pressed', b === btn);
+      document.getElementById(b.dataset.mode).hidden = b !== btn;
+    });
+  });
 });
 
 const FILL_FIELDS = ['job_title','company','location','salary_range','employment_type','description','job_link'];
@@ -186,11 +75,18 @@ function applyExtracted(data, opts) {
       el.value = value;
       if (el.tagName === 'SELECT') el.dispatchEvent(new Event('change'));
       filled++;
-      el.style.borderColor = '#22c55e';
-      setTimeout(() => el.style.borderColor = '', 3000);
     }
   });
   return filled;
+}
+
+// Opened from Find Jobs: fill the form with the job that was picked.
+if (new URLSearchParams(location.search).get('from') === 'search') {
+  try {
+    const job = JSON.parse(sessionStorage.getItem('track-job'));
+    sessionStorage.removeItem('track-job');
+    if (job) applyExtracted(job, { url: job.link });
+  } catch (e) { /* nothing to fill in */ }
 }
 
 async function runExtract(payload, buttonEls) {
@@ -198,9 +94,9 @@ async function runExtract(payload, buttonEls) {
   const status = document.getElementById('scrapeStatus');
   btn.disabled = true;
   if (spinner) spinner.style.display = 'block';
-  if (btnText) btnText.textContent = 'Working…';
+  if (btnText) btnText.textContent = 'Reading…';
   status.textContent = '';
-  status.className = 'scrape-status';
+  status.className = 'autofill-status';
   try {
     const res = await fetch('{% url "scrape_job" %}', {
       method: 'POST',
@@ -209,16 +105,16 @@ async function runExtract(payload, buttonEls) {
     });
     const data = await res.json();
     if (data.error) {
-      status.textContent = '✕ ' + data.error;
-      status.className = 'scrape-status error';
+      status.textContent = data.error;
+      status.className = 'autofill-status error';
     } else {
       const filled = applyExtracted(data, { url: payload.url });
-      status.textContent = filled > 0 ? `✓ Filled ${filled} fields` : '⚠ Could not extract details';
-      status.className = filled > 0 ? 'scrape-status success' : 'scrape-status error';
+      status.textContent = filled > 0 ? `Filled in ${filled} field${filled === 1 ? '' : 's'}. Check them before saving.` : 'No job details found there. Fill in the fields below.';
+      status.className = filled > 0 ? 'autofill-status success' : 'autofill-status error';
     }
   } catch(e) {
-    status.textContent = '✕ Network error';
-    status.className = 'scrape-status error';
+    status.textContent = 'Could not reach the server. Try again.';
+    status.className = 'autofill-status error';
   } finally {
     btn.disabled = false;
     if (spinner) spinner.style.display = 'none';
@@ -233,7 +129,7 @@ document.getElementById('scrapeBtn').addEventListener('click', function() {
     btn: this,
     spinner: document.getElementById('scrapeSpinner'),
     btnText: document.getElementById('scrapeBtnText'),
-    defaultBtnText: 'Fetch',
+    defaultBtnText: 'Fill in from link',
   });
 });
 

@@ -1,3 +1,5 @@
+import zlib
+
 import datetime
 import secrets
 from django.db import models
@@ -58,6 +60,94 @@ class JobApplication(models.Model):
             'accepted': 'emerald',
         }
         return colors.get(self.status, 'gray')
+
+
+class Resume(models.Model):
+    """The user's current resume: its text gives match scores, and its file is copied to new applications."""
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='match_resume')
+    filename = models.CharField(max_length=200)
+    file = models.FileField(upload_to='current_resumes/', blank=True)
+    text = models.TextField()
+    years = models.FloatField(blank=True, null=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.filename} ({self.user.email})"
+
+
+class TailoredResume(models.Model):
+    """A resume written for one job. Used instead of the current resume to score and track that job."""
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='tailored_resumes')
+    job_key = models.CharField(max_length=64)
+    filename = models.CharField(max_length=200)
+    file = models.FileField(upload_to='tailored_resumes/')
+    text = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['user', 'job_key'], name='one_tailored_resume_per_job')]
+
+    def __str__(self):
+        return f"{self.filename} ({self.user.email})"
+
+
+class Board(models.Model):
+    """A company whose public job page Trackr reads."""
+    source = models.CharField(max_length=20)
+    slug = models.CharField(max_length=200)  # for Workday, tenant/server/site
+    name = models.CharField(max_length=200)
+    listed_name = models.CharField(max_length=200, blank=True)  # as in boards.txt, where some are unknown
+    place = models.PositiveIntegerField(default=0)  # order in boards.txt
+    rank = models.PositiveSmallIntegerField(default=3)  # 0 top, 1 well known, 2 large, 3 everyone else, 4 agency
+    checked_at = models.DateTimeField(blank=True, null=True)
+    next_check = models.DateTimeField(blank=True, null=True, db_index=True)
+    job_count = models.PositiveIntegerField(default=0)
+    failures = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['source', 'slug'], name='one_board_per_page')]
+
+    def __str__(self):
+        return f"{self.name} ({self.source})"
+
+
+class BoardJob(models.Model):
+    """An open job collected from a company's own page. Shared by all users.
+
+    There can be over a million, so rows stay small and the long text is in BoardJobText.
+    """
+    board = models.ForeignKey(Board, on_delete=models.CASCADE, related_name='jobs')
+    job_id = models.CharField(max_length=200)
+    title = models.CharField(max_length=200)
+    url = models.TextField()
+    location = models.CharField(max_length=300, blank=True)
+    countries = models.CharField(max_length=100, blank=True)  # ',us,ca,'
+    setting = models.CharField(max_length=10, blank=True)
+    employment_type = models.CharField(max_length=20, blank=True)
+    pay = models.CharField(max_length=120, blank=True)
+    posted = models.DateField(blank=True, null=True)
+    years = models.PositiveSmallIntegerField(blank=True, null=True)  # experience asked for, if known
+    degree = models.PositiveSmallIntegerField(blank=True, null=True)
+    senior = models.BooleanField(default=False)
+    digest = models.CharField(max_length=16)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['board', 'job_id'], name='one_row_per_board_job')]
+
+    def __str__(self):
+        return f"{self.title} at {self.board.name}"
+
+
+class BoardJobText(models.Model):
+    """A collected job's description. Missing until fetched for systems that list jobs without one."""
+    job = models.OneToOneField(BoardJob, on_delete=models.CASCADE, primary_key=True, related_name='text')
+    packed = models.BinaryField()  # compressed, as this is most of the database
+    needs = models.JSONField(default=dict)
+    skills = models.TextField(blank=True)
+
+    @property
+    def description(self):
+        return zlib.decompress(self.packed).decode()
 
 
 class AuthToken(models.Model):

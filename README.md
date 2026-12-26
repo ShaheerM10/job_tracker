@@ -10,6 +10,9 @@ pip install -r requirements.txt
 GOOGLE_CLIENT_ID=your-google-oauth-client-id
 GOOGLE_CLIENT_SECRET=your-google-oauth-client-secret
 SECRET_KEY=your-django-secret-key
+DATABASE_URL=sqlite:///db.sqlite3
+JSEARCH_API_KEY=your-jsearch-key   # for Find Jobs, from app.openwebninja.com
+GROQ_API_KEY=your-groq-key         # for Autofill and AI resume checks, from console.groq.com
 
 # 3. Run migrations
 python manage.py migrate
@@ -39,5 +42,20 @@ Users can also register with email/password at `/accounts/signup/`
 - ✅ 8 status stages: Applied → Accepted
 - ✅ Analytics dashboard with bar chart (monthly) + donut (status)
 - ✅ Filter/search applications list
+- ✅ Find jobs (JSearch) with résumé match scores, company size and custom date filters
 - ✅ Edit & delete applications
 - ✅ Per-user data isolation
+
+## Job collection
+
+Find jobs collects openings from the company job pages listed in `jobs/boards.txt`, in a background process that starts by itself
+(or run `python manage.py collect_jobs`). Pages are checked every 12 hours to 3 days. It follows each site's robots.txt.
+
+- `JOB_COMPANIES=5000` collects only the first 5,000 companies. Left out, it is all of them on SQLite and 300 on a hosted database.
+- `COLLECT_JOBS=False` turns it off.
+
+The company list was built from [SimplifyJobs](https://github.com/SimplifyJobs), [storesignalhq/ats-job-boards](https://github.com/storesignalhq/ats-job-boards)
+(CC BY 4.0), [7bshiup/ats-career-boards](https://github.com/7bshiup/ats-career-boards) (CC BY 4.0),
+[job-board-aggregator](https://github.com/Riley-Dorrington/job-board-aggregator), [workday-jobs-api](https://github.com/Perufitlife/workday-jobs-api),
+[gilmetdinov/ats-job-boards](https://github.com/gilmetdinov/ats-job-boards) and [ats-company-slugs](https://github.com/datakit457/ats-company-slugs).
+Town names are from [GeoNames](https://www.geonames.org) (CC BY 4.0).
