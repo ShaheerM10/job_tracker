@@ -11,7 +11,12 @@ class Command(BaseCommand):
     help = 'Collect jobs from company job pages that are due a check.'
 
     def handle(self, *args, **options):
-        logging.basicConfig(level=logging.WARNING, format='Collecting jobs: %(message)s')
+        handlers = [logging.StreamHandler()]
+        try:
+            handlers.append(logging.FileHandler(settings.BASE_DIR / 'collect.log', delay=True))
+        except OSError:
+            pass
+        logging.basicConfig(level=logging.WARNING, format='%(asctime)s Collecting jobs: %(message)s', handlers=handlers)
         settings.DEBUG = False  # otherwise Django keeps a copy of every query
         with boards.only_one() as free:
             if not free:

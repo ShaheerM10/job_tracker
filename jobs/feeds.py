@@ -24,8 +24,11 @@ NAMES = {
 # Their lists have no descriptions. Each one is fetched when somebody opens the job.
 NO_DESCRIPTION = {'workday', 'breezy', 'rippling', 'bamboohr', 'paylocity'}
 # How many companies to read at once. Systems that serve every company from one address get fewer.
-WORKERS = {'workday': 14, 'bamboohr': 6, 'greenhouse': 6, 'ashby': 4, 'lever': 4, 'paylocity': 3, 'workable': 2, 'personio': 3,
+WORKERS = {'workday': 4, 'bamboohr': 6, 'greenhouse': 6, 'ashby': 4, 'lever': 4, 'paylocity': 3, 'workable': 2, 'personio': 3,
            'recruitee': 3, 'teamtailor': 3, 'breezy': 3, 'rippling': 3, 'pinpoint': 1}
+# Seconds between requests to one system. This grows when a system struggles and shrinks again when it recovers.
+GAP = {'workday': .25}
+USUAL_GAP, LONGEST_GAP = .1, 8
 AGENT = 'Trackr/1.0'
 DESCRIPTION_LENGTH = 6000
 COMPANY_LIMIT = 6000  # jobs from one site
@@ -37,6 +40,10 @@ class Gone(Exception):
 
 class Unavailable(Exception):
     """It couldn't be read this time."""
+
+
+class Unreadable(Unavailable):
+    """It couldn't be read, for a reason that is about this company and not its hiring system."""
 
 
 # ── Fetching ─────────────────────────────────────────────────
@@ -51,22 +58,68 @@ def _session():
     return _local.session
 
 
+class Pace:
+    """Spaces out requests to each system, across all the threads reading it."""
+
+    def __init__(self):
+        self.lock, self.next, self.gap = threading.Lock(), {}, {}
+
+    def system(self, url):
+        host = urlsplit(url).netloc
+        return next((s for s in NAMES if s in host), host)
+
+    def least(self, system):
+        return GAP.get(system, USUAL_GAP)
+
+    def wait(self, url):
+        system = self.system(url)
+        with self.lock:
+            now = time.monotonic()
+            start = max(now, self.next.get(system, 0))
+            self.next[system] = start + self.gap.get(system, self.least(system))
+        if start > now:
+            time.sleep(start - now)
+
+    def slower(self, url):
+        system = self.system(url)
+        with self.lock:
+            self.gap[system] = min(self.gap.get(system, self.least(system)) * 2, LONGEST_GAP)
+
+    def fine(self, url):
+        system = self.system(url)
+        with self.lock:
+            if system in self.gap:
+                self.gap[system] = max(self.gap[system] * .97, self.least(system))
+
+
+pace = Pace()
+
+
 def _get(url, body=None, retries=2):
     """Fetch a page, waiting when a site says to slow down."""
     for attempt in range(retries + 1):
+        pace.wait(url)
         try:
             r = (_session().post(url, json=body, timeout=(8, 45)) if body is not None
                  else _session().get(url, timeout=(8, 45)))
+        except requests.Timeout:
+            pace.slower(url)
+            raise Unavailable(f'No answer in time from {url}')
         except requests.RequestException as e:
             raise Unavailable(str(e)[:200])
         if r.status_code in (404, 410):
             raise Gone(url)
+        if r.status_code in (403, 429, 503):
+            pace.slower(url)
         if r.status_code in (429, 502, 503) and attempt < retries:
             wait = r.headers.get('Retry-After', '')
             time.sleep(min(int(wait), 60) if str(wait).isdigit() else 4 * 3 ** attempt)
             continue
+        if r.status_code in (400, 401):
+            raise Unreadable(f'{r.status_code} from {url}')
         if r.status_code >= 400:
             raise Unavailable(f'{r.status_code} from {url}')
+        pace.fine(url)
         return r
     raise Unavailable(url)
 
@@ -75,7 +128,7 @@ def _json(url, body=None):
     try:
         return _get(url, body).json()
     except ValueError:
-        raise Unavailable(f'{url} was not JSON')
+        raise Unreadable(f'{url} was not JSON')
 
 
 def allowed(url):
@@ -253,7 +306,6 @@ def workday(slug):
             if len(posts) >= COMPANY_LIMIT:
                 complete = False
                 break
-            time.sleep(.1)
             batch = _json(api + '/jobs', {'appliedFacets': facets, 'limit': 20, 'offset': offset, 'searchText': ''}).get('jobPostings') or []
         return first
 
@@ -305,7 +357,7 @@ def _xml(url):
     try:
         return ET.fromstring(text)
     except ET.ParseError:
-        raise Unavailable(f'{url} was not XML')
+        raise Unreadable(f'{url} was not XML')
 
 
 def personio(slug):
@@ -391,7 +443,7 @@ PAGE_DATA = re.compile(r'window\.pageData\s*=\s*(\{.*?\});\s*</script>', re.S)
 def paylocity(slug):
     found, jobs = PAGE_DATA.search(_get(f'https://recruiting.paylocity.com/recruiting/jobs/All/{slug}/').text), []
     if not found:
-        raise Unavailable('No jobs on the page')
+        raise Unreadable('No jobs on the page')
     for j in json.loads(found[1]).get('Jobs') or []:
         place = j.get('JobLocation') or {}
         jobs.append(_job(j['JobId'], j.get('JobTitle'), f"https://recruiting.paylocity.com/recruiting/Jobs/Details/{j['JobId']}",
@@ -415,11 +467,11 @@ def read(source, slug):
     """(company name or '', jobs, complete). Raises Gone or Unavailable."""
     page = SHARED.get(source) or OWN.get(source, '').format(slug)
     if page and not allowed(page):
-        raise Unavailable(f"{page} doesn't allow automated reading")
+        raise Unreadable(f"{page} doesn't allow automated reading")
     try:
         return READERS[source](slug)
     except (KeyError, TypeError, AttributeError, ValueError, IndexError) as e:
-        raise Unavailable(f'{source}/{slug} has changed format: {e!r}')
+        raise Unreadable(f'{source}/{slug} has changed format: {e!r}')
 
 
 # ── One job's description, for systems that leave it out of the list ──

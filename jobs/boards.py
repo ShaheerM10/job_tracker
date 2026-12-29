@@ -237,38 +237,65 @@ def _due():
     return Board.objects.filter(Q(next_check=None) | Q(next_check__lte=dj_timezone.now()))
 
 
-def _read_all(by_source, results):
-    """Read companies in worker threads, a few at a time per system, putting (board, outcome) on `results`."""
-    bad = Counter()
+REST_AFTER = 10  # failures in a row
+RESTS = (60, 180, 600, 1200)  # seconds; a system still failing after these is left for the next run
 
-    def work(source, waiting):
+
+def _read_all(by_source, results):
+    """Read companies in worker threads, a few at a time per system, putting (board, outcome) on `results`.
+
+    A system that keeps failing gets a rest, then another go. Companies that fail are tried once more at the end.
+    """
+    lock = threading.Lock()
+    state = {source: {'bad': 0, 'rests': 0, 'until': 0} for source in by_source}
+
+    def failed(source, waiting, problem):
+        with lock:
+            now, s = time.monotonic(), state[source]
+            s['bad'] += 1
+            if s['bad'] < REST_AFTER or now < s['until']:
+                return
+            s['bad'] = 0
+            if s['rests'] < len(RESTS):
+                log.warning('%s is struggling, so it gets a %d minute rest. Last problem: %s', feeds.NAMES[source], RESTS[s['rests']] // 60, problem)
+                s['until'] = now + RESTS[s['rests']]
+                s['rests'] += 1
+            else:
+                log.warning('%s stopped answering, so it was left for later. Last problem: %s', feeds.NAMES[source], problem)
+                waiting.clear()
+
+    def work(source, waiting, again):
         while True:
+            time.sleep(max(state[source]['until'] - time.monotonic(), 0))
             try:
                 board = waiting.popleft()
             except IndexError:
                 return
             try:
                 outcome = feeds.read(source, board.slug)
-                bad[source] = 0
-            except feeds.Gone as e:
-                outcome, bad[source] = e, 0
+            except (feeds.Gone, feeds.Unreadable) as e:
+                outcome = e
             except feeds.Unavailable as e:
                 outcome = e
-                bad[source] += 1
-                if bad[source] >= 25:  # offline, or this system is turning us away
-                    if waiting:
-                        log.warning('%s stopped answering, so it was left for later. Last problem: %s', feeds.NAMES[source], e)
-                    waiting.clear()
-                    return
+                if board.pk not in again:  # second tries come one after another, so they say nothing about the system
+                    failed(source, waiting, e)
+                    again.add(board.pk)
+                    waiting.append(board)
+                    continue
             except Exception as e:  # one odd page shouldn't stop the rest
                 log.exception('Could not read %s/%s', source, board.slug)
-                outcome = feeds.Unavailable(str(e))
+                outcome = feeds.Unreadable(str(e))
+            if not isinstance(outcome, feeds.Unavailable):
+                with lock:
+                    state[source].update(bad=0)
+                    if not isinstance(outcome, Exception) and outcome[1]:
+                        state[source]['rests'] = 0
             results.put((board, outcome))
 
     threads = []
     for source, boards in by_source.items():
-        waiting = deque(boards)
-        threads += [threading.Thread(target=work, args=(source, waiting), daemon=True) for _ in range(min(feeds.WORKERS[source], len(boards)))]
+        waiting, again = deque(boards), set()
+        threads += [threading.Thread(target=work, args=(source, waiting, again), daemon=True) for _ in range(min(feeds.WORKERS[source], len(boards)))]
     for t in threads:
         t.start()
     for t in threads:

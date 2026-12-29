@@ -3,8 +3,9 @@ import json
 import shutil
 import tempfile
 import zipfile
+import queue
 from datetime import date, datetime, timedelta, timezone
-from unittest.mock import Mock, patch
+from unittest.mock import call, Mock, patch
 
 from django.contrib.auth.models import User
 from django.core.cache import cache
@@ -657,7 +658,61 @@ class CollectionTests(TestCase):
         busy.headers = {'Retry-After': '7'}
         with patch.object(self.web, 'get', side_effect=[busy, fine]), patch('jobs.feeds.time.sleep') as sleep:
             self.assertEqual(feeds._json('https://x.test/'), {'ok': 1})
-        sleep.assert_called_once_with(7)
+        self.assertIn(call(7), sleep.mock_calls)
+
+    def read_all(self, answers):
+        """Run the reader threads for one system. `answers` is called with each slug."""
+        results, rests = queue.Queue(), []
+        rows = [Board(pk=1000 + i, source='workday', slug=str(i)) for i in range(40)]
+        clock = [0.0]
+
+        def sleep(seconds):
+            if seconds > 0:
+                rests.append(seconds)
+                clock[0] += seconds
+        with patch('jobs.boards.feeds.read', side_effect=answers), patch.dict(feeds.WORKERS, workday=1), \
+                patch('jobs.boards.time', Mock(monotonic=lambda: clock[0], sleep=sleep)), self.assertLogs('jobs.boards', 'WARNING'):
+            boards._read_all({'workday': rows}, results)
+        out = []
+        while (r := results.get_nowait()) is not None:
+            out.append(r)
+        return out, rests
+
+    def test_struggling_system_gets_a_rest_and_another_go(self):
+        calls = []
+
+        def answers(source, slug):
+            calls.append(slug)
+            if len(calls) <= 12:
+                raise feeds.Unavailable('busy')
+            return '', [1], True
+        out, rests = self.read_all(answers)
+        self.assertEqual((len(out), sum(isinstance(o, Exception) for _, o in out), rests), (40, 0, [60]))
+
+    def test_system_that_never_answers_is_left(self):
+        out, rests = self.read_all(Mock(side_effect=feeds.Unavailable('busy')))
+        self.assertEqual(rests, [60, 180, 600, 1200])
+        self.assertTrue(all(isinstance(o, Exception) for _, o in out))
+
+    def test_one_companys_problem_is_not_the_systems(self):
+        def answers(source, slug):
+            if slug != '39':
+                raise feeds.Unreadable('401')
+            return '', [1], True
+        results = queue.Queue()
+        with patch('jobs.boards.feeds.read', side_effect=answers), patch.dict(feeds.WORKERS, workday=1):
+            with self.assertNoLogs('jobs.boards', 'WARNING'):
+                boards._read_all({'workday': [Board(pk=i, source='workday', slug=str(i)) for i in range(40)]}, results)
+        self.assertEqual(results.qsize(), 41)
+
+    def test_pace_slows_and_recovers(self):
+        pace, url = feeds.Pace(), 'https://a.wd1.myworkdayjobs.com/x'
+        for _ in range(20):
+            pace.slower(url)
+        self.assertEqual(pace.gap['workday'], feeds.LONGEST_GAP)
+        for _ in range(300):
+            pace.fine('https://b.wd5.myworkdayjobs.com/y')
+        self.assertEqual(pace.gap['workday'], feeds.GAP['workday'])
 
     def test_description_loads_when_opened(self):
         job = next(j for j in self.search()['jobs'] if j['company'] == 'Acme')
