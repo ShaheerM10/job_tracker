@@ -15,7 +15,7 @@ import os
 import json
 from .models import BoardJob, JobApplication, Resume, TailoredResume
 from .forms import JobApplicationForm
-from . import ats_check, boards, company_size, job_search, resume_match
+from . import ats_check, boards, company_size, feeds, job_search, resume_match
 from .apply_links import clean_link
 from django.views.decorators.http import require_POST
 from zoneinfo import ZoneInfo
@@ -288,7 +288,9 @@ def find_jobs_progress(request):
 def find_jobs_posting(request, pk):
     """The full posting for a collected job whose list came without one."""
     job = get_object_or_404(BoardJob.objects.select_related('board'), pk=pk)
-    if not boards.load_posting(job):
+    with feeds.in_a_hurry():
+        found = boards.load_posting(job)
+    if not found:
         return JsonResponse({'error': "The description couldn't be loaded. Open the posting to read it."})
     return JsonResponse({'job': boards.details(job, timezone.localdate())})
 

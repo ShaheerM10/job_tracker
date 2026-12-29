@@ -6,6 +6,7 @@ import re
 import threading
 import time
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import unquote, urlsplit
@@ -24,7 +25,8 @@ NAMES = {
 # Their lists have no descriptions. Each one is fetched when somebody opens the job.
 NO_DESCRIPTION = {'workday', 'breezy', 'rippling', 'bamboohr', 'paylocity'}
 # How many companies to read at once. Systems that serve every company from one address get fewer.
-WORKERS = {'workday': 4, 'bamboohr': 6, 'greenhouse': 6, 'ashby': 4, 'lever': 4, 'paylocity': 3, 'workable': 2, 'personio': 3,
+# Workday runs on many separate servers (wd1, wd5...), and this is for each one.
+WORKERS = {'workday': 2, 'bamboohr': 6, 'greenhouse': 6, 'ashby': 4, 'lever': 4, 'paylocity': 3, 'workable': 2, 'personio': 3,
            'recruitee': 3, 'teamtailor': 3, 'breezy': 3, 'rippling': 3, 'pinpoint': 1}
 # Seconds between requests to one system. This grows when a system struggles and shrinks again when it recovers.
 GAP = {'workday': .25}
@@ -58,6 +60,11 @@ def _session():
     return _local.session
 
 
+def group(source, slug):
+    """What shares a limit: the hiring system, or for Workday the server a company is on."""
+    return f"workday:{slug.split('/')[1]}" if source == 'workday' else source
+
+
 class Pace:
     """Spaces out requests to each system, across all the threads reading it."""
 
@@ -66,10 +73,12 @@ class Pace:
 
     def system(self, url):
         host = urlsplit(url).netloc
+        if host.endswith('.myworkdayjobs.com'):
+            return group('workday', host.replace('.', '/'))
         return next((s for s in NAMES if s in host), host)
 
     def least(self, system):
-        return GAP.get(system, USUAL_GAP)
+        return GAP.get(system.split(':')[0], USUAL_GAP)
 
     def wait(self, url):
         system = self.system(url)
@@ -80,10 +89,15 @@ class Pace:
         if start > now:
             time.sleep(start - now)
 
-    def slower(self, url):
+    def slower(self, url, pause=0):
+        """Leave longer between requests, and make none at all for `pause` seconds."""
         system = self.system(url)
         with self.lock:
+            now = time.monotonic()
+            if pause and self.next.get(system, 0) > now + pause:
+                return  # another thread has just been told the same
             self.gap[system] = min(self.gap.get(system, self.least(system)) * 2, LONGEST_GAP)
+            self.next[system] = max(self.next.get(system, 0), now + pause)
 
     def fine(self, url):
         system = self.system(url)
@@ -95,13 +109,26 @@ class Pace:
 pace = Pace()
 
 
-def _get(url, body=None, retries=2):
+@contextmanager
+def in_a_hurry():
+    """For when somebody is waiting for the page: one quick try, with no pauses."""
+    _local.hurry = True
+    try:
+        yield
+    finally:
+        _local.hurry = False
+
+
+def _get(url, body=None, retries=5):
     """Fetch a page, waiting when a site says to slow down."""
+    hurry = getattr(_local, 'hurry', False)
+    retries, limit = (0, (4, 10)) if hurry else (retries, (8, 45))
     for attempt in range(retries + 1):
-        pace.wait(url)
+        if not hurry:
+            pace.wait(url)
         try:
-            r = (_session().post(url, json=body, timeout=(8, 45)) if body is not None
-                 else _session().get(url, timeout=(8, 45)))
+            r = (_session().post(url, json=body, timeout=limit) if body is not None
+                 else _session().get(url, timeout=limit))
         except requests.Timeout:
             pace.slower(url)
             raise Unavailable(f'No answer in time from {url}')
@@ -109,12 +136,13 @@ def _get(url, body=None, retries=2):
             raise Unavailable(str(e)[:200])
         if r.status_code in (404, 410):
             raise Gone(url)
+        if r.status_code in (429, 502, 503) and attempt < retries:
+            # Wait rather than give up, as a big company may be a hundred pages in.
+            wait = str(r.headers.get('Retry-After', ''))
+            pace.slower(url, min(int(wait), 120) if wait.isdigit() else min(5 * 2 ** attempt, 60))
+            continue
         if r.status_code in (403, 429, 503):
             pace.slower(url)
-        if r.status_code in (429, 502, 503) and attempt < retries:
-            wait = r.headers.get('Retry-After', '')
-            time.sleep(min(int(wait), 60) if str(wait).isdigit() else 4 * 3 ** attempt)
-            continue
         if r.status_code in (400, 401):
             raise Unreadable(f'{r.status_code} from {url}')
         if r.status_code >= 400:
@@ -140,7 +168,7 @@ def allowed(url):
     if rules is None:
         rules = RobotFileParser()
         try:
-            r = _session().get(host + '/robots.txt', timeout=(8, 20))
+            r = _session().get(host + '/robots.txt', timeout=(4, 8))
             text = r.text if r.ok and '<html' not in r.text[:500].lower() else ''
         except requests.RequestException:
             text = ''

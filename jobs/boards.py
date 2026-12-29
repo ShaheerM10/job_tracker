@@ -187,6 +187,8 @@ def _save(board, name, jobs, complete=True):
         board.job_count = board.jobs.count() if not complete else len(jobs)
         board.rank = _rank(board.name, len({j['title'] for j in jobs.values()}))
         wait = 12 if board.rank < 2 else 24 if jobs else 72
+        if board.source == 'workday':  # each company takes many requests
+            wait = max(wait * 2, 24)
         board.checked_at, board.next_check, board.failures = now, now + timedelta(hours=wait), 0
         board.save(update_fields=['name', 'job_count', 'rank', 'checked_at', 'next_check', 'failures'])
 
@@ -238,14 +240,23 @@ def _due():
 
 
 REST_AFTER = 10  # failures in a row
+RETRY_AFTER = 15  # companies
 RESTS = (60, 180, 600, 1200)  # seconds; a system still failing after these is left for the next run
 
 
-def _read_all(by_source, results):
+def _name(group):
+    source, _, server = group.partition(':')
+    return feeds.NAMES[source] + (f' ({server})' if server else '')
+
+
+def _read_all(boards, results):
     """Read companies in worker threads, a few at a time per system, putting (board, outcome) on `results`.
 
-    A system that keeps failing gets a rest, then another go. Companies that fail are tried once more at the end.
+    A system that keeps failing gets a rest, then another go. Companies that fail are tried once more a little later.
     """
+    by_source = defaultdict(list)
+    for board in boards:
+        by_source[feeds.group(board.source, board.slug)].append(board)
     lock = threading.Lock()
     state = {source: {'bad': 0, 'rests': 0, 'until': 0} for source in by_source}
 
@@ -257,11 +268,11 @@ def _read_all(by_source, results):
                 return
             s['bad'] = 0
             if s['rests'] < len(RESTS):
-                log.warning('%s is struggling, so it gets a %d minute rest. Last problem: %s', feeds.NAMES[source], RESTS[s['rests']] // 60, problem)
+                log.warning('%s is struggling, so it gets a %d minute rest. Last problem: %s', _name(source), RESTS[s['rests']] // 60, problem)
                 s['until'] = now + RESTS[s['rests']]
                 s['rests'] += 1
             else:
-                log.warning('%s stopped answering, so it was left for later. Last problem: %s', feeds.NAMES[source], problem)
+                log.warning('%s stopped answering, so it was left for later. Last problem: %s', _name(source), problem)
                 waiting.clear()
 
     def work(source, waiting, again):
@@ -272,15 +283,15 @@ def _read_all(by_source, results):
             except IndexError:
                 return
             try:
-                outcome = feeds.read(source, board.slug)
+                outcome = feeds.read(board.source, board.slug)
             except (feeds.Gone, feeds.Unreadable) as e:
                 outcome = e
             except feeds.Unavailable as e:
                 outcome = e
-                if board.pk not in again:  # second tries come one after another, so they say nothing about the system
+                if board.pk not in again:  # a second failure is more likely about the company than the system
                     failed(source, waiting, e)
                     again.add(board.pk)
-                    waiting.append(board)
+                    waiting.insert(min(RETRY_AFTER, len(waiting)), board)
                     continue
             except Exception as e:  # one odd page shouldn't stop the rest
                 log.exception('Could not read %s/%s', source, board.slug)
@@ -293,9 +304,9 @@ def _read_all(by_source, results):
             results.put((board, outcome))
 
     threads = []
-    for source, boards in by_source.items():
-        waiting, again = deque(boards), set()
-        threads += [threading.Thread(target=work, args=(source, waiting, again), daemon=True) for _ in range(min(feeds.WORKERS[source], len(boards)))]
+    for source, group in by_source.items():
+        waiting, again = deque(group), set()
+        threads += [threading.Thread(target=work, args=(source, waiting, again), daemon=True) for _ in range(min(feeds.WORKERS[source.split(':')[0]], len(group)))]
     for t in threads:
         t.start()
     for t in threads:
@@ -306,11 +317,8 @@ def _read_all(by_source, results):
 def collect():
     """Bring every company that is due up to date. All saving happens in this thread."""
     sync_list()
-    by_source = defaultdict(list)
-    for board in _due().order_by('place'):
-        by_source[board.source].append(board)
     results = queue.Queue(maxsize=60)
-    threading.Thread(target=_read_all, args=(by_source, results), daemon=True).start()
+    threading.Thread(target=_read_all, args=(list(_due().order_by('place')), results), daemon=True).start()
     while (result := results.get()) is not None:
         board, outcome = result
         try:

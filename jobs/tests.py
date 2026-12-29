@@ -5,7 +5,7 @@ import tempfile
 import zipfile
 import queue
 from datetime import date, datetime, timedelta, timezone
-from unittest.mock import call, Mock, patch
+from unittest.mock import Mock, patch
 
 from django.contrib.auth.models import User
 from django.core.cache import cache
@@ -658,12 +658,12 @@ class CollectionTests(TestCase):
         busy.headers = {'Retry-After': '7'}
         with patch.object(self.web, 'get', side_effect=[busy, fine]), patch('jobs.feeds.time.sleep') as sleep:
             self.assertEqual(feeds._json('https://x.test/'), {'ok': 1})
-        self.assertIn(call(7), sleep.mock_calls)
+        self.assertAlmostEqual(max(c.args[0] for c in sleep.mock_calls), 7, delta=.5)
 
     def read_all(self, answers):
         """Run the reader threads for one system. `answers` is called with each slug."""
         results, rests = queue.Queue(), []
-        rows = [Board(pk=1000 + i, source='workday', slug=str(i)) for i in range(40)]
+        rows = [Board(pk=1000 + i, source='workday', slug=f'{i}/wd1/x') for i in range(40)]
         clock = [0.0]
 
         def sleep(seconds):
@@ -672,7 +672,7 @@ class CollectionTests(TestCase):
                 clock[0] += seconds
         with patch('jobs.boards.feeds.read', side_effect=answers), patch.dict(feeds.WORKERS, workday=1), \
                 patch('jobs.boards.time', Mock(monotonic=lambda: clock[0], sleep=sleep)), self.assertLogs('jobs.boards', 'WARNING'):
-            boards._read_all({'workday': rows}, results)
+            boards._read_all(rows, results)
         out = []
         while (r := results.get_nowait()) is not None:
             out.append(r)
@@ -696,23 +696,48 @@ class CollectionTests(TestCase):
 
     def test_one_companys_problem_is_not_the_systems(self):
         def answers(source, slug):
-            if slug != '39':
+            if slug != '39/wd1/x':
                 raise feeds.Unreadable('401')
             return '', [1], True
         results = queue.Queue()
         with patch('jobs.boards.feeds.read', side_effect=answers), patch.dict(feeds.WORKERS, workday=1):
             with self.assertNoLogs('jobs.boards', 'WARNING'):
-                boards._read_all({'workday': [Board(pk=i, source='workday', slug=str(i)) for i in range(40)]}, results)
+                boards._read_all([Board(pk=i, source='workday', slug=f'{i}/wd1/x') for i in range(40)], results)
         self.assertEqual(results.qsize(), 41)
+
+    def test_opening_a_job_never_waits(self):
+        self.web.status = 429
+        job = self.job('workday', title='Store Manager')
+        with patch('jobs.feeds.time.sleep') as sleep, patch.object(self.web, 'get', wraps=self.web.get) as get:
+            self.assertIn('error', self.client.get(reverse('find_jobs_posting', args=[job.pk])).json())
+        sleep.assert_not_called()
+        self.assertEqual(sum('/wday/' in c.args[0] for c in get.mock_calls if c.args), 1)
+
+    def test_failed_company_is_retried_soon_and_servers_are_separate(self):
+        calls = []
+
+        def answers(source, slug):
+            calls.append(slug)
+            if calls.count('0/wd1/x') == 1 and slug == '0/wd1/x':
+                raise feeds.Unavailable('busy')
+            return '', [1], True
+        with patch('jobs.boards.feeds.read', side_effect=answers), patch.dict(feeds.WORKERS, workday=1):
+            boards._read_all([Board(pk=i, source='workday', slug=f'{i}/wd1/x') for i in range(60)], queue.Queue())
+        self.assertEqual([i for i, c in enumerate(calls) if c == '0/wd1/x'], [0, 16])
+        pace = feeds.Pace()
+        pace.slower('https://a.wd1.myworkdayjobs.com/x', 60)
+        with patch('jobs.feeds.time.sleep') as sleep:
+            pace.wait('https://a.wd5.myworkdayjobs.com/x')
+        sleep.assert_not_called()
 
     def test_pace_slows_and_recovers(self):
         pace, url = feeds.Pace(), 'https://a.wd1.myworkdayjobs.com/x'
         for _ in range(20):
             pace.slower(url)
-        self.assertEqual(pace.gap['workday'], feeds.LONGEST_GAP)
+        self.assertEqual(pace.gap['workday:wd1'], feeds.LONGEST_GAP)
         for _ in range(300):
-            pace.fine('https://b.wd5.myworkdayjobs.com/y')
-        self.assertEqual(pace.gap['workday'], feeds.GAP['workday'])
+            pace.fine('https://b.wd1.myworkdayjobs.com/y')
+        self.assertEqual(pace.gap['workday:wd1'], feeds.GAP['workday'])
 
     def test_description_loads_when_opened(self):
         job = next(j for j in self.search()['jobs'] if j['company'] == 'Acme')
