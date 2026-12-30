@@ -648,6 +648,50 @@ class CollectionTests(TestCase):
             with self.assertRaises((feeds.Gone, feeds.Unavailable)):
                 feeds.read(*board[:2])
 
+    def test_quick_read_stops_at_old_or_known_jobs(self):
+        def site(days):
+            return [(f'Job {i}', f'/job/Austin-TX/{i}', 'Austin, TX', f'Posted {d} Days Ago') for i, d in enumerate(days)]
+        self.web.workday = site([2] * 50 + [20] * 100)
+        self.assertEqual([len(feeds.workday('acme/wd5/Jobs', set())[1]), feeds.workday('acme/wd5/Jobs', set())[2]], [80, False])
+        self.web.workday = site([2] * 200)
+        known = {f'/job/Austin-TX/{i}' for i in range(30, 200)}
+        _, jobs, complete = feeds.workday('acme/wd5/Jobs', known)
+        self.assertEqual((len(jobs), complete), (60, False))
+        self.web.workday = site([2] * 900)
+        self.assertEqual(len(feeds.workday('acme/wd5/Jobs', set())[1]), 500)
+        self.web.workday = site([2] * 30)
+        self.assertEqual(feeds.workday('acme/wd5/Jobs', set())[2], True)  # all of it, so closed jobs can be removed
+
+    def test_quick_read_never_removes_and_full_read_does(self):
+        board = Board.objects.get(source='workday')
+        self.assertIsNotNone(board.full_check)
+        one = [feeds._job('/job/x/New_J9', 'New Role', 'https://x.test/9', ['Austin, TX'], posted=date.today())]
+        Board.objects.update(full_check=None)
+        board.refresh_from_db()
+        boards._save(board, '', [dict(j) for j in one], False)
+        self.assertEqual((board.job_count, board.full_check), (3, None))
+        self.assertEqual(list(boards._need_full()), [board])
+        boards._save(board, '', [dict(j) for j in one], True, full=True)
+        self.assertEqual(board.job_count, 1)
+        self.assertFalse(boards._need_full().exists())
+
+    def test_newest_everywhere_before_older_jobs(self):
+        runs = []
+        Board.objects.update(next_check=None, full_check=None)
+
+        def run(rows, full=False):
+            runs.append((full, len(rows)))
+            Board.objects.filter(pk__in=[b.pk for b in rows]).update(next_check=datetime.now(timezone.utc) + timedelta(days=1))
+        with patch('jobs.boards._run', side_effect=run), patch('jobs.boards._fill'):
+            boards.collect()
+        self.assertEqual(runs, [(False, len(LIST)), (True, 1), (False, 0)])
+
+    def test_closed_job_is_removed_when_opened(self):
+        self.web.status = 404
+        job = self.job('workday', title='Store Manager')
+        self.assertIn('closed', self.client.get(reverse('find_jobs_posting', args=[job.pk])).json()['error'])
+        self.assertFalse(BoardJob.objects.filter(pk=job.pk).exists())
+
     def test_big_workday_site_is_split(self):
         self.web.workday = [(f'{"A" if i < 1500 else "B"} {i}', f'/job/Austin-TX/{i}', 'Austin, TX', 'Posted Today') for i in range(2400)]
         _, jobs, complete = feeds.workday('acme/wd5/Jobs')
@@ -670,7 +714,7 @@ class CollectionTests(TestCase):
             if seconds > 0:
                 rests.append(seconds)
                 clock[0] += seconds
-        with patch('jobs.boards.feeds.read', side_effect=answers), patch.dict(feeds.WORKERS, workday=1), \
+        with patch('jobs.boards._known', return_value=set()), patch('jobs.boards.connection'), patch('jobs.boards.feeds.read', side_effect=answers), patch.dict(feeds.WORKERS, workday=1), \
                 patch('jobs.boards.time', Mock(monotonic=lambda: clock[0], sleep=sleep)), self.assertLogs('jobs.boards', 'WARNING'):
             boards._read_all(rows, results)
         out = []
@@ -681,7 +725,7 @@ class CollectionTests(TestCase):
     def test_struggling_system_gets_a_rest_and_another_go(self):
         calls = []
 
-        def answers(source, slug):
+        def answers(source, slug, known=None):
             calls.append(slug)
             if len(calls) <= 12:
                 raise feeds.Unavailable('busy')
@@ -695,12 +739,12 @@ class CollectionTests(TestCase):
         self.assertTrue(all(isinstance(o, Exception) for _, o in out))
 
     def test_one_companys_problem_is_not_the_systems(self):
-        def answers(source, slug):
+        def answers(source, slug, known=None):
             if slug != '39/wd1/x':
                 raise feeds.Unreadable('401')
             return '', [1], True
         results = queue.Queue()
-        with patch('jobs.boards.feeds.read', side_effect=answers), patch.dict(feeds.WORKERS, workday=1):
+        with patch('jobs.boards._known', return_value=set()), patch('jobs.boards.connection'), patch('jobs.boards.feeds.read', side_effect=answers), patch.dict(feeds.WORKERS, workday=1):
             with self.assertNoLogs('jobs.boards', 'WARNING'):
                 boards._read_all([Board(pk=i, source='workday', slug=f'{i}/wd1/x') for i in range(40)], results)
         self.assertEqual(results.qsize(), 41)
@@ -716,12 +760,12 @@ class CollectionTests(TestCase):
     def test_failed_company_is_retried_soon_and_servers_are_separate(self):
         calls = []
 
-        def answers(source, slug):
+        def answers(source, slug, known=None):
             calls.append(slug)
             if calls.count('0/wd1/x') == 1 and slug == '0/wd1/x':
                 raise feeds.Unavailable('busy')
             return '', [1], True
-        with patch('jobs.boards.feeds.read', side_effect=answers), patch.dict(feeds.WORKERS, workday=1):
+        with patch('jobs.boards._known', return_value=set()), patch('jobs.boards.connection'), patch('jobs.boards.feeds.read', side_effect=answers), patch.dict(feeds.WORKERS, workday=1):
             boards._read_all([Board(pk=i, source='workday', slug=f'{i}/wd1/x') for i in range(60)], queue.Queue())
         self.assertEqual([i for i, c in enumerate(calls) if c == '0/wd1/x'], [0, 16])
         pace = feeds.Pace()

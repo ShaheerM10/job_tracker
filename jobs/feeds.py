@@ -26,14 +26,15 @@ NAMES = {
 NO_DESCRIPTION = {'workday', 'breezy', 'rippling', 'bamboohr', 'paylocity'}
 # How many companies to read at once. Systems that serve every company from one address get fewer.
 # Workday runs on many separate servers (wd1, wd5...), and this is for each one.
-WORKERS = {'workday': 2, 'bamboohr': 6, 'greenhouse': 6, 'ashby': 4, 'lever': 4, 'paylocity': 3, 'workable': 2, 'personio': 3,
+WORKERS = {'workday': 3, 'bamboohr': 6, 'greenhouse': 6, 'ashby': 4, 'lever': 4, 'paylocity': 3, 'workable': 2, 'personio': 3,
            'recruitee': 3, 'teamtailor': 3, 'breezy': 3, 'rippling': 3, 'pinpoint': 1}
 # Seconds between requests to one system. This grows when a system struggles and shrinks again when it recovers.
-GAP = {'workday': .25}
+GAP = {'workday': .2}
 USUAL_GAP, LONGEST_GAP = .1, 8
 AGENT = 'Trackr/1.0'
 DESCRIPTION_LENGTH = 6000
 COMPANY_LIMIT = 6000  # jobs from one site
+RECENT_DAYS, RECENT_PAGES = 14, 25  # how far a quick read of a Workday site goes
 
 
 class Gone(Exception):
@@ -312,12 +313,22 @@ def _workday(slug):
     return base, f'{base}/wday/cxs/{tenant}/{site}', f'{base}/{site}'
 
 
-def workday(slug):
+def workday(slug, known=None):
+    """Every job on the site or, given the job ids already `known`, only the newest ones.
+
+    Workday gives 20 jobs at a time, newest first, so a quick read can stop at the first page with nothing new on it.
+    """
     base, api, page = _workday(slug)
     # Companies list the sites that aren't for the public in robots.txt.
     if not allowed(page + '/') or not allowed(api + '/jobs'):
         raise Gone(page)
     posts, complete = {}, True
+    recent = date.today() - timedelta(days=RECENT_DAYS)
+
+    def nothing_new(batch):
+        days = [posted_text(p.get('postedOn')) for p in batch]
+        return (all(str(p.get('externalPath'))[-200:] in known for p in batch)
+                or all(day and day < recent for day in days))
 
     def read(facets):
         """Every page of one search. Returns the first page."""
@@ -331,14 +342,14 @@ def workday(slug):
             offset += 20
             if offset >= min(total, 2000):
                 break
-            if len(posts) >= COMPANY_LIMIT:
+            if len(posts) >= COMPANY_LIMIT or known is not None and (nothing_new(batch) or offset >= RECENT_PAGES * 20):
                 complete = False
                 break
             batch = _json(api + '/jobs', {'appliedFacets': facets, 'limit': 20, 'offset': offset, 'searchText': ''}).get('jobPostings') or []
         return first
 
     first = read({})
-    if (first.get('total') or 0) >= 2000:
+    if known is None and (first.get('total') or 0) >= 2000:
         # One search stops at 2,000, so go through the filter that covers the most jobs, one value at a time.
         options = [(f.get('facetParameter'), [v for v in f.get('values') or [] if v.get('id') and v.get('count')]) for f in first.get('facets') or []]
         name, values = max(options, key=lambda o: sum(v['count'] for v in o[1]), default=('', []))
@@ -491,13 +502,13 @@ OWN = {'recruitee': 'https://{}.recruitee.com/api/offers/', 'personio': 'https:/
        'bamboohr': 'https://{}.bamboohr.com/careers/list'}
 
 
-def read(source, slug):
+def read(source, slug, known=None):
     """(company name or '', jobs, complete). Raises Gone or Unavailable."""
     page = SHARED.get(source) or OWN.get(source, '').format(slug)
     if page and not allowed(page):
         raise Unreadable(f"{page} doesn't allow automated reading")
     try:
-        return READERS[source](slug)
+        return workday(slug, known) if source == 'workday' else READERS[source](slug)
     except (KeyError, TypeError, AttributeError, ValueError, IndexError) as e:
         raise Unreadable(f'{source}/{slug} has changed format: {e!r}')
 
@@ -523,7 +534,7 @@ def posting(source, slug, number, url):
         if source == 'workday':
             _, api, page = _workday(slug)
             if not allowed(page + '/'):
-                raise Gone(page)
+                raise Unreadable(f"{page} doesn't allow automated reading")
             info = _json(api + number)['jobPostingInfo']
             places = '; '.join(filter(None, [info.get('location'), *(info.get('additionalLocations') or [])]))[:300]
             text = info.get('jobDescription')

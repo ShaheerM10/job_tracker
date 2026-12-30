@@ -290,6 +290,8 @@ def find_jobs_posting(request, pk):
     job = get_object_or_404(BoardJob.objects.select_related('board'), pk=pk)
     with feeds.in_a_hurry():
         found = boards.load_posting(job)
+    if found is None:
+        return JsonResponse({'error': 'This job has closed, so it has been removed.'})
     if not found:
         return JsonResponse({'error': "The description couldn't be loaded. Open the posting to read it."})
     return JsonResponse({'job': boards.details(job, timezone.localdate())})

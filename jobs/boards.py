@@ -141,9 +141,10 @@ def _text(job, title, description):
                         skills=' | '.join(needs['required'] + needs['preferred']))
 
 
-def _save(board, name, jobs, complete=True):
-    """Bring one company's saved jobs in line with what its page lists now."""
-    now, first_time = dj_timezone.now(), board.checked_at is None
+def _save(board, name, jobs, complete=True, full=False):
+    """Bring one company's saved jobs in line with what its page lists now. Jobs are only removed after a `complete` read."""
+    now = dj_timezone.now()
+    seen_before = board.full_check if board.source == 'workday' else board.checked_at
     if name and not board.listed_name:
         board.name = str(name).strip()[:200] or board.name
     oldest = date.today() - timedelta(days=KEEP_DAYS)
@@ -166,7 +167,7 @@ def _save(board, name, jobs, complete=True):
             row.pk = known[number][0]
             changed.append((row, description))
         else:
-            if not row.posted and not first_time:  # it wasn't there last time, so it is new
+            if not row.posted and seen_before:  # it wasn't there last time, so it is new
                 row.posted = date.today()
             new.append((row, description))
 
@@ -185,12 +186,13 @@ def _save(board, name, jobs, complete=True):
         _reindex([(r.pk, r.title, board.name, f"{r.location}\n{d or ''}") for r, d in new], fresh=True)
         _reindex([(r.pk, r.title, board.name, f"{r.location}\n{d or ''}") for r, d in changed], fresh=False)
         board.job_count = board.jobs.count() if not complete else len(jobs)
-        board.rank = _rank(board.name, len({j['title'] for j in jobs.values()}))
-        wait = 12 if board.rank < 2 else 24 if jobs else 72
-        if board.source == 'workday':  # each company takes many requests
-            wait = max(wait * 2, 24)
+        rank = _rank(board.name, len({j['title'] for j in jobs.values()}))
+        board.rank = rank if complete else min(rank, board.rank)  # a quick read doesn't show how big a company is
+        wait = 12 if board.rank < 2 else 24 if board.job_count else 72
+        if complete or full:
+            board.full_check = now
         board.checked_at, board.next_check, board.failures = now, now + timedelta(hours=wait), 0
-        board.save(update_fields=['name', 'job_count', 'rank', 'checked_at', 'next_check', 'failures'])
+        board.save(update_fields=['name', 'job_count', 'rank', 'checked_at', 'next_check', 'full_check', 'failures'])
 
 
 def _save_failure(board, gone):
@@ -221,13 +223,16 @@ def _save_posting(job, found):
 
 
 def load_posting(job):
-    """Fetch a description now, for someone who has opened the job. Returns whether there is one."""
+    """Fetch a description now, for someone who has opened the job.
+
+    Returns whether there is one, or None if the job has closed, in which case it is removed."""
     if hasattr(job, 'text'):
         return True
     try:
         _save_posting(job, feeds.posting(job.board.source, job.board.slug, job.job_id, job.url))
     except feeds.Gone:
-        return False
+        _forget([job.pk])
+        return None
     except feeds.Unavailable as e:
         log.info('No description: %s', e)
         return False
@@ -241,6 +246,8 @@ def _due():
 
 REST_AFTER = 10  # failures in a row
 RETRY_AFTER = 15  # companies
+FULL_EVERY = timedelta(days=4)  # how often every page of a Workday site is read, which is how closed jobs are noticed
+FULL_AT_ONCE = 60  # then look for new jobs elsewhere again
 RESTS = (60, 180, 600, 1200)  # seconds; a system still failing after these is left for the next run
 
 
@@ -249,7 +256,12 @@ def _name(group):
     return feeds.NAMES[source] + (f' ({server})' if server else '')
 
 
-def _read_all(boards, results):
+def _known(board):
+    """The ids of a company's saved jobs. Runs in a worker thread, which has its own database connection."""
+    return set(board.jobs.values_list('job_id', flat=True)) if board.job_count else set()
+
+
+def _read_all(boards, results, full=False):
     """Read companies in worker threads, a few at a time per system, putting (board, outcome) on `results`.
 
     A system that keeps failing gets a rest, then another go. Companies that fail are tried once more a little later.
@@ -275,7 +287,13 @@ def _read_all(boards, results):
                 log.warning('%s stopped answering, so it was left for later. Last problem: %s', _name(source), problem)
                 waiting.clear()
 
-    def work(source, waiting, again):
+    def work(*args):
+        try:
+            read_group(*args)
+        finally:
+            connection.close()
+
+    def read_group(source, waiting, again):
         while True:
             time.sleep(max(state[source]['until'] - time.monotonic(), 0))
             try:
@@ -283,7 +301,8 @@ def _read_all(boards, results):
             except IndexError:
                 return
             try:
-                outcome = feeds.read(board.source, board.slug)
+                known = None if full or board.source != 'workday' else _known(board)
+                outcome = feeds.read(board.source, board.slug, known)
             except (feeds.Gone, feeds.Unreadable) as e:
                 outcome = e
             except feeds.Unavailable as e:
@@ -314,11 +333,10 @@ def _read_all(boards, results):
     results.put(None)
 
 
-def collect():
-    """Bring every company that is due up to date. All saving happens in this thread."""
-    sync_list()
+def _run(boards, full=False):
+    """Read these companies and save what they list. All saving happens in this thread."""
     results = queue.Queue(maxsize=60)
-    threading.Thread(target=_read_all, args=(list(_due().order_by('place')), results), daemon=True).start()
+    threading.Thread(target=_read_all, args=(boards, results, full), daemon=True).start()
     while (result := results.get()) is not None:
         board, outcome = result
         try:
@@ -326,10 +344,27 @@ def collect():
                 log.info('%s/%s: %s', board.source, board.slug, outcome)
                 _save_failure(board, isinstance(outcome, feeds.Gone))
             else:
-                _save(board, *outcome)
+                _save(board, *outcome, full=full)
         except Exception:
             log.exception('Could not save %s/%s', board.source, board.slug)
+
+
+def _need_full():
+    """Workday sites whose every page is due a read. Ones that are failing wait for their next check."""
+    return Board.objects.filter(source='workday', failures=0).exclude(checked_at=None).filter(
+        Q(full_check=None) | Q(full_check__lt=dj_timezone.now() - FULL_EVERY)).order_by('place')
+
+
+def collect():
+    """Get the newest jobs from every company that is due, then fill in the older ones a few companies at a time."""
+    sync_list()
+    _run(list(_due().order_by('place')))
     _fill()
+    tried = set()
+    while boards := list(_need_full().exclude(pk__in=tried)[:FULL_AT_ONCE]):
+        tried.update(b.pk for b in boards)
+        _run(boards, full=True)
+        _run(list(_due().order_by('place')))
 
 
 def _fill():
@@ -338,7 +373,7 @@ def _fill():
                                                            posted__gte=date.today() - timedelta(days=30)).order_by('-posted')
     bad = 0
     for job in list(jobs[:FILL_PER_RUN]):
-        bad = 0 if load_posting(job) else bad + 1
+        bad = bad + 1 if load_posting(job) is False else 0
         if bad >= 25:
             return
         time.sleep(.1)
@@ -368,7 +403,7 @@ def running():
 
 def collect_in_background():
     """Start collecting if anything is due and it isn't already running."""
-    if settings.COLLECT_JOBS and not running() and (_due().exists() or not Board.objects.exists()):
+    if settings.COLLECT_JOBS and not running() and (_due().exists() or _need_full().exists() or not Board.objects.exists()):
         subprocess.Popen([sys.executable, str(settings.BASE_DIR / 'manage.py'), 'collect_jobs'], cwd=settings.BASE_DIR,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 

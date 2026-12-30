@@ -101,6 +101,7 @@ class Board(models.Model):
     rank = models.PositiveSmallIntegerField(default=3)  # 0 top, 1 well known, 2 large, 3 everyone else, 4 agency
     checked_at = models.DateTimeField(blank=True, null=True)
     next_check = models.DateTimeField(blank=True, null=True, db_index=True)
+    full_check = models.DateTimeField(blank=True, null=True)  # when every page was last read (Workday)
     job_count = models.PositiveIntegerField(default=0)
     failures = models.PositiveSmallIntegerField(default=0)
 

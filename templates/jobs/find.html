@@ -448,9 +448,10 @@
     if (seenJobs === null) seenJobs = p.jobs;
     var line = $('collecting'), again = line.querySelector('button'), added = p.jobs - seenJobs;
     line.hidden = !p.running && !(added > 0 && state.params);
-    line.querySelector('span').textContent = p.running
-      ? 'Collecting jobs from company sites: ' + p.done.toLocaleString() + ' of ' + (p.total || 0).toLocaleString() + ' companies checked, ' + p.jobs.toLocaleString() + ' jobs saved. You can search now.' +
-        (p.done > p.total * .7 ? ' The last ones are mostly big companies on Workday, which can take hours.' : '')
+    line.querySelector('span').textContent = p.running && p.done >= p.total
+      ? 'The newest jobs are in. Now adding older ones from big companies: ' + p.jobs.toLocaleString() + ' jobs saved.'
+      : p.running
+      ? 'Collecting jobs from company sites: ' + p.done.toLocaleString() + ' of ' + (p.total || 0).toLocaleString() + ' companies checked, ' + p.jobs.toLocaleString() + ' jobs saved. You can search now.'
       : 'Finished collecting. ' + p.jobs.toLocaleString() + ' jobs saved.';
     again.hidden = !(added > 0 && state.params);
     again.onclick = function() { seenJobs = p.jobs; again.hidden = true; run(state.params); };
