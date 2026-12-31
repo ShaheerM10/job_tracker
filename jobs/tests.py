@@ -845,12 +845,14 @@ class CollectionTests(Collected):
     def check_field(self):
         board = self.job('workday', title='Data Analyst').board
         titles = ['Internship, Chemical Engineer', 'Collision Repair Development Specialist', 'Mobile Engineer', 'Data Engineer, Quality',
-                  'Analytics Engineer', 'BI Developer', 'Backend Engineer II']
+                  'Analytics Engineer', 'BI Developer', 'Backend Engineer II',
+                  'Finance Manager, Strategy & Analytics', 'Client Manager - Insights & Analytics', 'Data Analyst']
         boards._save(board, '', [feeds._job(t, t, f'https://x.com/{t}', ['Austin, TX'], posted=date.today(), text='Know data analysis, Python and Power BI.')
                                  for t in titles])
         self.assertEqual({t for t, _ in self.names(keywords='data engineer', companies='Acme')}, {'Data Engineer, Quality', 'Analytics Engineer', 'BI Developer'})
         self.assertEqual(self.names(keywords='data engineer', companies='Acme', sort='relevant')[0][0], 'Data Engineer, Quality')
         self.assertEqual({t for t, _ in self.names(keywords='python power bi data engineer', companies='Acme')}, {'Data Engineer, Quality', 'Analytics Engineer', 'BI Developer'})
+        self.assertEqual(self.names(keywords='data analyst', companies='Acme'), [('Data Analyst', 'Acme')])
         self.assertIn('Backend Engineer II', {t for t, _ in self.names(keywords='software engineer', companies='Acme')})
         self.assertEqual(self.names(keywords='payroll engineer', companies='Acme'), [])
 
@@ -1048,11 +1050,30 @@ class DailyFileTests(Collected):
     def test_adds_a_missing_company(self):
         self.update()
         job = next(j for j in self.search()['jobs'] if j['company'] == 'Tesla')
-        self.assertEqual((job['link'], job['platform'], job['partial']), ('https://www.tesla.com/careers/search/job/T1', 'Company site', True))
+        self.assertEqual((job['link'], job['platform'], job['partial']), ('https://www.tesla.com/careers/search/job/T1', 'Company site', False))
+        self.assertIn('SQL and Python', job['description'])
         self.assertIn('SQL', job['needs']['required'] + job['needs']['preferred'])
         self.assertEqual(job['needs']['years'], 3)
-        self.assertEqual(self.job('stapply').text.description, '')  # the employer's text isn't kept
+        self.assertFalse(job['partial'] and self.job('stapply').text.description)
         self.assertIn('Tesla', [c['name'] for c in boards.companies('tes')])
+
+    def test_descriptions_can_be_left_out_and_added_later(self):
+        with override_settings(JOB_FILE_TEXT=False):
+            self.update()
+        job = self.job('stapply')
+        self.assertEqual((job.text.description, job.text.needs['years']), ('', 3))
+        self.edition = 1  # the same file
+        self.update()
+        again = self.job('stapply')
+        self.assertEqual((again.pk, again.text.needs['years']), (job.pk, 3))
+        self.assertIn('SQL and Python', again.text.description)
+
+    def test_locations_are_tidied(self):
+        self.parts['tesla'] = [self.row('A', number='1', location='Sheboygan, WI, us, Hybrid'), self.row('B', number='2', location='Austin, TX | Reno, NV'),
+                               self.row('C', number='3', location='Columbus, OH, USA')]
+        self.update()
+        self.assertEqual(list(BoardJob.objects.filter(board__source='stapply').order_by('title').values_list('location', flat=True)),
+                         ['Sheboygan, WI', 'Austin, TX; Reno, NV', 'Columbus, OH, USA'])
 
     def test_own_jobs_win(self):
         own = self.job('workday', title='Data Analyst')

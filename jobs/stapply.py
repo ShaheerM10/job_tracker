@@ -1,12 +1,13 @@
 """Jobs Trackr didn't collect itself, from the file Stapply publishes every day (https://data.stapply.ai, CC0).
 
 The file has one part per hiring system. Only the columns needed are downloaded. Trackr's own copy of a job always wins:
-the file adds what is missing. Descriptions belong to the employers, so they are read for the skills and experience they
-ask for and not kept.
+the file adds what is missing. Descriptions belong to the employers and aren't covered by CC0. With JOB_FILE_TEXT=False they are
+only read for the skills and experience they ask for, and not kept.
 """
 import io
 import logging
 import re
+import zlib
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from datetime import timezone as tz
@@ -180,11 +181,15 @@ def _wanted(row, oldest):
                      setting='remote' if row.get('is_remote') else row.get('workplace_type') or '', employment=row.get('employment_type') or '',
                      pay=feeds._range(row.get('salary_min'), row.get('salary_max'), row.get('salary_currency') or '', period),
                      posted=min(posted, date.today()) if posted else None)
+    # "Sheboygan, WI, us, Hybrid" and "Austin, TX | Reno, NV"
+    where = re.sub(r', us(?=,|;|$|\s*\|)', '', job['location'])
+    where = re.sub(r', (?:Hybrid|Remote|On-?site)$', '', where, flags=re.I)
     country = str(row.get('country_iso') or '').lower()
     if country == COUNTRY and f',{COUNTRY},' not in job['countries']:
         job['countries'] = f',{COUNTRY},'
     if country not in ('', COUNTRY) and not re.search('[;|]', job['location']):  # "Bogota, CO" isn't in Colorado
         return None
+    job['location'] = re.sub(r'\s*\|\s*', '; ', where)
     return job if f',{COUNTRY},' in job['countries'] else None
 
 
@@ -200,7 +205,10 @@ def _read(part, entry, room):
     companies = {b.slug: b for b in Board.objects.filter(source=SOURCE, slug__startswith=part + ':')}
     known = {(slug, n): (pk, digest) for pk, slug, n, digest in BoardJob.objects.filter(
         board__source=SOURCE, board__slug__startswith=part + ':').values_list('pk', 'board__slug', 'job_id', 'digest').iterator(5000)}
-    taken, seen, titles, waiting = _elsewhere(part), set(), defaultdict(set), []
+    # Saved before descriptions were kept, so only that is missing.
+    bare = set(BoardJobText.objects.filter(job__board__source=SOURCE, job__board__slug__startswith=part + ':', packed=b'').values_list('pk', flat=True)) \
+        if settings.JOB_FILE_TEXT else set()
+    taken, seen, titles, waiting, texts_only = _elsewhere(part), set(), defaultdict(set), [], []
     first_time = not known
 
     def save():
@@ -213,7 +221,8 @@ def _read(part, entry, room):
             text = None
             if description:
                 text = boards._text(row, row.title, feeds.plain(description)[:feeds.DESCRIPTION_LENGTH])
-                text.packed = b''
+                if not settings.JOB_FILE_TEXT:
+                    text.packed = b''
                 row.years, row.degree = text.needs['years'], text.needs['degree']
             if (slug, job['job_id']) in known:
                 row.pk = known[slug, job['job_id']][0]
@@ -235,6 +244,11 @@ def _read(part, entry, room):
             boards._reindex([(r.pk, r.title, r.board.name, f"{r.location}\n{t.skills if t else ''}") for r, t in rows], fresh=fresh)
         waiting.clear()
 
+    def fill():
+        texts = [BoardJobText(pk=pk, packed=zlib.compress(feeds.plain(d)[:feeds.DESCRIPTION_LENGTH].encode())) for pk, d in texts_only]
+        BoardJobText.objects.bulk_update(texts, ['packed'], batch_size=200)
+        texts_only.clear()
+
     for row in _rows(entry):
         job = _wanted(row, oldest)
         if not job:
@@ -253,13 +267,19 @@ def _read(part, entry, room):
         titles[slug].add(hash(job['title']))
         digest = boards._digest(SOURCE, job)
         del job['description']
-        if known.get((slug, job['job_id']), (0, ''))[1] != digest:
+        pk, before = known.get((slug, job['job_id']), (0, ''))
+        if before == digest and pk in bare and row.get('description'):
+            texts_only.append((pk, row['description']))
+            if len(texts_only) >= SAVE_AT_ONCE:
+                fill()
+        if before != digest:
             waiting.append((slug, name, job, digest, row.get('description')))
             if len(waiting) >= SAVE_AT_ONCE:
                 with transaction.atomic():
                     save()
     with transaction.atomic():
         save()
+        fill()
         boards._forget([pk for key, (pk, _) in known.items() if key not in seen])
         counts = Counter(slug for slug, _ in seen)
         for slug, b in companies.items():
@@ -297,7 +317,7 @@ def update(say=lambda text: None):
         entry = entries.get(part)
         if not entry or not entry.get('parquet') or not entry.get('parquet_size_bytes'):
             continue
-        this = f"{str(entry.get('parquet_sha256') or edition)[:64]} {settings.JOB_FILE_DAYS} {settings.JOB_FILE_LIMIT}"
+        this = f"{str(entry.get('parquet_sha256') or edition)[:64]} {settings.JOB_FILE_DAYS} {settings.JOB_FILE_LIMIT} {settings.JOB_FILE_TEXT}"
         if before.get(part) == this:
             continue
         room = settings.JOB_FILE_LIMIT - BoardJob.objects.filter(board__source=SOURCE).exclude(board__slug__startswith=part + ':').count()

@@ -434,7 +434,7 @@ def progress():
 
 
 # ── Searching ────────────────────────────────────────────────
-SAME = [{'engineer', 'engineering', 'developer', 'development', 'swe'}, {'analyst', 'analytics', 'analysis'},
+SAME = [{'engineer', 'engineering', 'developer', 'swe'}, {'analyst'}, {'analytics', 'analysis'},
         {'scientist', 'science'}, {'manager', 'management'}, {'designer', 'design'}, {'intern', 'internship'},
         {'ml', 'machine learning'}, {'ai', 'artificial intelligence'}, {'frontend', 'front-end', 'front end'},
         {'backend', 'back-end', 'back end'}, {'fullstack', 'full-stack', 'full stack'}, {'senior', 'sr'}, {'junior', 'jr'},
