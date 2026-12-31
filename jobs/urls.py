@@ -28,7 +28,7 @@ urlpatterns = [
     path('applications/<int:pk>/resume/download/', views.download_resume, name='download_resume'),
     path('applications/<int:pk>/resume/view/', views.serve_resume, name='serve_resume'),
     path('logout/', views.logout_view, name='logout'),
-    path('logo/<str:company>/', views.company_logo, name='company_logo'),
+    path('logo/<path:company>/', views.company_logo, name='company_logo'),
     path('scrape-job/', views.scrape_job, name='scrape_job'),
     path('set-timezone/', views.set_timezone, name='set_timezone'),
     # Chrome Extension API

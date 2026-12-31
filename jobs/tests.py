@@ -394,6 +394,14 @@ class PageTests(TestCase):
         self.assertEqual([q['days'] for q in r.context['quiet']], [60])
         self.assertNotContains(r, 'class="board"')
 
+    def test_odd_company_names(self):
+        for company in ('R/GA', '', '/', '..', 'A?b#c', "O'Neil \"Q\" \\", '日本', '%zz'):
+            JobApplication.objects.all().delete()
+            JobApplication.objects.create(user=self.user, company=company, job_title='T', applied_date=date.today() - timedelta(days=20))
+            for page in ('application_list', 'dashboard', 'email_tracking'):
+                self.assertEqual(self.client.get(reverse(page)).status_code, 200, (company, page))
+            self.assertEqual(self.client.get(reverse('application_detail', args=[JobApplication.objects.get().pk])).status_code, 200, company)
+
     def test_list_filters_and_sorts(self):
         for status, days in (('applied', 40), ('rejected', 3), ('applied', 1)):
             self.add(status, days)
