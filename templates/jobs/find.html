@@ -484,8 +484,8 @@
     $('findCount').textContent = (more ? 'Showing ' + shown.length + ' of ' + (state.total + shown.length - Math.min(state.own, shown.length)).toLocaleString() + ' jobs' : shown.length ? shown.length + (shown.length === 1 ? ' job' : ' jobs') : 'No jobs to show') +
       (left ? '. Left out: ' + left : '') + '.' +
       (shown.length ? '' : state.cursor ? ' Load more to keep looking.' : ' Try other keywords or a wider date range.') +
-      (state.notice ? ' ' + state.notice : '');
-    $('moreBtn').hidden = !state.cursor;
+      (state.asking ? ' Checking other sites…' : state.notice ? ' ' + state.notice : '');
+    $('moreBtn').hidden = !state.cursor || state.asking;
   }
 
   async function post(url, body) {
@@ -623,17 +623,31 @@
   }
   $('f-date').addEventListener('change', showDateInputs);
 
+  var searches = 0;
   async function run(params, cursor) {
+    var mine = ++searches;
     var q = new URLSearchParams(params);
     q.set('sort', view.sort);
-    if (cursor) q.set('cursor', cursor);
+    if (cursor) q.set('cursor', cursor); else q.set('part', 'own');
     $('findBtn').disabled = $('moreBtn').disabled = true;
     $('findBtn').textContent = 'Searching…';
     $('findError').hidden = true;
-    try {
+    async function get() {
       var res = await fetch('{% url "find_jobs_search" %}?' + q);
-      var data = await res.json().catch(function() { return { error: 'Something went wrong. Refresh the page and try again.' }; });
-      if (data.error) throw new Error(data.error);
+      var found = await res.json().catch(function() { return { error: 'Something went wrong. Refresh the page and try again.' }; });
+      if (found.error) throw new Error(found.error);
+      return found;
+    }
+    try {
+      var data = await get(), outside = null;
+      if (mine !== searches) return;
+      if (data.ask_outside) { q.set('part', 'outside'); q.set('own_total', data.total); }
+      // Nothing saved fits, so there is nothing to show until the other sites answer.
+      if (data.ask_outside && !data.jobs.length) {
+        outside = await get();
+        if (mine !== searches) return;
+        data = Object.assign(outside, { total: data.total, companies: data.companies, ask_outside: false });
+      }
       var jobs = cursor ? state.jobs.slice() : [];
       var ids = new Set(jobs.map(function(j) { return j.id; }));
       data.jobs.forEach(function(j) { if (!ids.has(j.id)) { ids.add(j.id); jobs.push(j); } });
@@ -642,11 +656,28 @@
                 companies: data.companies || state.companies, elsewhere: cursor ? state.elsewhere : data.elsewhere,
                 // How many matches are in Trackr's own collection, and how many of them are loaded.
                 total: data.total === null ? state.total : data.total, notice: data.notice,
+                asking: data.ask_outside,
                 own: (cursor ? state.own : 0) + (data.total === null ? 0 : Math.min(50, data.total - (cursor ? state.own : 0))), open: cursor ? state.open : null, picked: !!cursor && state.picked };
       store(sessionStorage, RESULTS, state);
       render();
       addMatches(); addSizes();
+      if (data.ask_outside) {
+        $('findBtn').disabled = false; $('findBtn').textContent = 'Search';
+        var rest = await get().catch(function(e) { return { jobs: [], cursor: data.cursor, outside_dates: 0, other_boards: [], notice: e.message }; });
+        if (mine !== searches) return;
+        state.jobs = state.jobs.concat(rest.jobs.filter(function(j) { return !ids.has(j.id); }));
+        state.cursor = rest.cursor; state.outside += rest.outside_dates; state.boards = state.boards.concat(rest.other_boards);
+        state.notice = rest.notice; state.asking = false;
+        store(sessionStorage, RESULTS, state);
+        var at = $('jobList').parentElement.scrollTop;
+        render();
+        $('jobList').parentElement.scrollTop = at;
+        if (rest.jobs.length) { addMatches(); addSizes(); }
+        $('moreBtn').disabled = false;
+        return;
+      }
     } catch (e) {
+      if (mine !== searches) return;
       $('findError').textContent = e.message;
       $('findError').hidden = false;
     }
@@ -684,7 +715,7 @@
   setResume({ filename: JSON.parse($('resume-name').textContent), years: JSON.parse($('resume-years-value').textContent), file: !!$('resume-has-file') });
   // Coming back to this page shows the same results without using another request.
   var last = read(sessionStorage, RESULTS);
-  if (last && last.params) { state = last; addMatches(); addSizes(); }
+  if (last && last.params) { state = last; state.asking = false; addMatches(); addSizes(); }
   render(); noteFilters();
 })();
 </script>

@@ -856,6 +856,29 @@ class CollectionTests(Collected):
         self.assertIn('Backend Engineer II', {t for t, _ in self.names(keywords='software engineer', companies='Acme')})
         self.assertEqual(self.names(keywords='payroll engineer', companies='Acme'), [])
 
+    def test_own_jobs_come_without_waiting_for_other_sites(self):
+        with patch('jobs.job_search._wider') as wider:
+            wider.return_value = {'jobs': [], 'cursor': 'next', 'outside_dates': 2, 'other_boards': []}
+            url, params = reverse('find_jobs_search'), {'keywords': 'data analyst', 'date': 'all'}
+            whole = self.client.get(url, params).json()
+            wider.reset_mock()
+            own = self.client.get(url, {**params, 'part': 'own'}).json()
+            wider.assert_not_called()
+            self.assertEqual((own['jobs'], own['total'], own['ask_outside']), (whole['jobs'], whole['total'], True))
+            rest = self.client.get(url, {**params, 'part': 'outside', 'own_total': own['total']}).json()
+            self.assertEqual((rest['jobs'], rest['cursor'], rest['outside_dates']), ([], whole['cursor'], 2))
+            self.assertEqual(wider.call_count, 1)
+
+    def test_daily_file_goes_first_once_there_are_own_jobs(self):
+        for have, order in ((True, ['file', 'own', 'own']), (False, ['own', 'file'])):
+            done = []
+            if not have:
+                Board.objects.update(job_count=0)
+            with patch('jobs.boards.stapply.due', lambda: 'file' not in done), patch('jobs.boards.stapply.update', lambda: done.append('file')), \
+                    patch('jobs.boards._run', lambda *a, **k: done.append('own')), patch('jobs.boards.sync_list'), patch('jobs.boards._fill'):
+                boards.collect()
+            self.assertEqual(done[:2], order[:2])
+
     def test_field_must_be_in_the_title(self):
         self.check_field()
 

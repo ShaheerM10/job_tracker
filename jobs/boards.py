@@ -373,8 +373,11 @@ def collect():
         _ours().filter(failures__gt=0).update(next_check=None)
     else:
         sync_list()
+    # The daily file only adds what is missing, so on a new site it has to wait for Trackr's own jobs. After that it is by far the quicker.
+    if stapply.due() and _ours().filter(job_count__gt=0).exists():
+        stapply.update()
     _run(list(_due().order_by('place')))
-    if stapply.due():  # after Trackr's own, as this only adds what is missing
+    if stapply.due():
         stapply.update()
     _fill()
     tried = set()

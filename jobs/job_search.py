@@ -324,8 +324,11 @@ def _wider(params, user_id, today, enough=ENOUGH_JOBS):
 
 
 def search(params, user_id, today, resume=None):
-    """Trackr's own collection first, joined by JSearch. "Load more" goes through the collection, then JSearch."""
+    """Trackr's own collection first, joined by JSearch. "Load more" goes through the collection, then JSearch.
+
+    JSearch takes seconds, so the page asks twice: part=own for the collection, then part=outside for the rest."""
     params = dict(params.items())
+    part, own_total = params.pop('part', ''), params.pop('own_total', '')
     params.pop('company', None)
     # With companies chosen, JSearch is only needed for one Trackr has no jobs from.
     missing = boards.not_collected(boards.chosen(params))
@@ -345,10 +348,13 @@ def search(params, user_id, today, resume=None):
     days = {'today': 1, '3days': 3, 'week': 7, 'month': 30}.get(window)
     if not start and days:
         start = today - timedelta(days=days)
-    total, jobs, at = boards.find(params, today, start, end, resume, offset)
+    if part == 'outside':
+        total, jobs, at = int(own_total) if own_total.isdigit() else 0, [], []
+    else:
+        total, jobs, at = boards.find(params, today, start, end, resume, offset)
     wider = {'jobs': [], 'cursor': cursor, 'outside_dates': 0, 'other_boards': []}
     notice = f'Only {missing[0]} was looked up outside our own collection.' if len(missing) > 1 else ''
-    if not offset and ask_jsearch:
+    if not offset and ask_jsearch and part != 'own':
         try:
             # With plenty found already, don't spend a second request on LinkedIn.
             wider = _wider({**params, 'cursor': ''}, user_id, today, 0 if total >= 20 else ENOUGH_JOBS)
@@ -377,5 +383,5 @@ def search(params, user_id, today, resume=None):
             wider['jobs'] = [{**j, 'related': not exact(j['title'], keywords)} for j in wider['jobs']]
     after = offset + boards.PAGE
     return {**wider, 'jobs': jobs + wider['jobs'], 'total': total, 'notice': notice, 'companies': at,
-            'elsewhere': missing[0] if missing else '',
+            'elsewhere': missing[0] if missing else '', 'ask_outside': part == 'own' and not offset and ask_jsearch,
             'cursor': f"{OWN_CURSOR}{after}:{wider['cursor']}" if after < total else wider['cursor']}
