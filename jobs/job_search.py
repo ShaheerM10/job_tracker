@@ -91,8 +91,10 @@ def date_window(params, today):
 def build_query(params, today):
     """Turn the page's filters into JSearch parameters."""
     what = params.get('keywords', '').strip()[:200]
-    if not what:
-        raise JobSearchError('Enter a skill or job title to search for.')
+    company = params.get('company', '')
+    if not what and not company and not boards.chosen(params):
+        raise JobSearchError('Enter a skill or job title, or choose a company.')
+    what = f'{what or "jobs"} at {company}' if company else what
     location = params.get('location', '').strip()[:100]
 
     def pick(name, choices):
@@ -242,6 +244,19 @@ def _find(query, user_id, today, enough=ENOUGH_JOBS):
             'cursor': LINKEDIN_CURSOR + extra['cursor'] if extra['cursor'] else page['cursor']}
 
 
+def _company_words(name):
+    words = re.findall(r'\w+', name.lower())
+    while len(words) > 1 and words[-1] in {'inc', 'llc', 'ltd', 'corp', 'corporation', 'co', 'company', 'plc', 'gmbh', 'the'}:
+        words.pop()
+    return words
+
+
+def same_company(wanted, name):
+    """Whether "Tesla" and "Tesla Motors, Inc." are the same company."""
+    a, b = _company_words(wanted), _company_words(name)
+    return bool(a and b) and (a == b[:len(a)] or b == a[:len(b)])
+
+
 def _wider(params, user_id, today, enough=ENOUGH_JOBS):
     """Jobs from JSearch, for the companies Trackr doesn't collect itself."""
     result = _find(build_query(params, today), user_id, today, enough)
@@ -258,7 +273,8 @@ def _wider(params, user_id, today, enough=ENOUGH_JOBS):
 
     kept = [j for j in result['jobs'] if in_window(j)]
     jobs = [{**j, 'score': relevance(j['title'], params.get('keywords', ''))} for j in kept
-            if not excluded(j['title'], params.get('exclude', ''))]
+            if not excluded(j['title'], params.get('exclude', ''))
+            and (not params.get('company') or same_company(params['company'], j['company']))]
     return {'jobs': jobs, 'cursor': result['cursor'], 'outside_dates': len(result['jobs']) - len(kept),
             'other_boards': result['boards']}
 
@@ -266,6 +282,12 @@ def _wider(params, user_id, today, enough=ENOUGH_JOBS):
 def search(params, user_id, today, resume=None):
     """Trackr's own collection first, joined by JSearch. "Load more" goes through the collection, then JSearch."""
     params = dict(params.items())
+    params.pop('company', None)
+    # With companies chosen, JSearch is only needed for one Trackr has no jobs from.
+    missing = boards.not_collected(boards.chosen(params))
+    if missing:
+        params['company'] = missing[0]
+    ask_jsearch = bool(missing) or not boards.chosen(params)
     cursor = params.get('cursor', '')
     offset = 0
     if cursor.startswith(OWN_CURSOR):
@@ -279,10 +301,10 @@ def search(params, user_id, today, resume=None):
     days = {'today': 1, '3days': 3, 'week': 7, 'month': 30}.get(window)
     if not start and days:
         start = today - timedelta(days=days)
-    total, jobs = boards.find(params, today, start, end, resume, offset)
+    total, jobs, at = boards.find(params, today, start, end, resume, offset)
     wider = {'jobs': [], 'cursor': cursor, 'outside_dates': 0, 'other_boards': []}
-    notice = ''
-    if not offset:
+    notice = f'Only {missing[0]} was looked up outside our own collection.' if len(missing) > 1 else ''
+    if not offset and ask_jsearch:
         try:
             # With plenty found already, don't spend a second request on LinkedIn.
             wider = _wider({**params, 'cursor': ''}, user_id, today, 0 if total >= 20 else ENOUGH_JOBS)
@@ -292,5 +314,5 @@ def search(params, user_id, today, resume=None):
             notice = str(e)
         wider['jobs'] = [j for j in wider['jobs'] if not boards.have(j['title'], j['company'])]
     after = offset + boards.PAGE
-    return {**wider, 'jobs': jobs + wider['jobs'], 'total': total, 'notice': notice,
+    return {**wider, 'jobs': jobs + wider['jobs'], 'total': total, 'notice': notice, 'companies': at,
             'cursor': f"{OWN_CURSOR}{after}:{wider['cursor']}" if after < total else wider['cursor']}

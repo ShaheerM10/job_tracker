@@ -12,6 +12,13 @@
   <label class="pill pill-in" id="fromWrap" hidden>From <input type="date" id="f-from" name="from"></label>
   <label class="pill pill-in" id="toWrap" hidden>Until <input type="date" id="f-to" name="to"></label>
   <select class="pill" id="f-type" name="type" aria-label="Job type">{% for v, l in types %}<option value="{{ v }}">{{ l }}</option>{% endfor %}</select>
+  <details class="pop" id="coPop"><summary class="pill" id="coLabel">Company</summary>
+    <div class="pop-box pop-wide co-box">
+      <input class="form-input" id="coFind" type="search" maxlength="100" autocomplete="off" aria-label="Find a company" placeholder="Find a company">
+      <div class="co-list" id="coList" role="group" aria-label="Companies"></div>
+      <div class="actions"><button class="btn btn-main btn-sm">Show jobs</button><button type="button" class="btn btn-sm" id="coClear">Clear</button></div>
+      <input type="hidden" name="companies" id="f-companies">
+    </div></details>
   <details class="pop" id="morePop"><summary class="pill">More filters<b class="count" id="moreCount" hidden></b></summary>
     <div class="pop-box pop-wide">
       <label><span class="label">Experience</span><select class="form-select" id="f-level" name="level">{% for v, l in levels %}<option value="{{ v }}">{{ l }}</option>{% endfor %}</select></label>
@@ -53,9 +60,9 @@
   var form = $('findForm');
   var tracked = new Set(JSON.parse($('tracked-links').textContent));
   var USER = '{{ user.pk }}';
-  var FILTERS = 'find-filters-' + USER, RESULTS = 'find-results-v7-' + USER, VIEW = 'find-view-v2-' + USER;
+  var FILTERS = 'find-filters-' + USER, RESULTS = 'find-results-v8-' + USER, VIEW = 'find-view-v2-' + USER;
   // What is on screen: the filters that were run, the jobs, and the next-page cursor.
-  var state = { params: null, jobs: [], cursor: '', outside: 0, boards: [], total: 0, own: 0 };
+  var state = { params: null, jobs: [], cursor: '', outside: 0, boards: [], total: 0, own: 0, companies: [] };
   var resume = null, csrf = document.querySelector('[name=csrfmiddlewaretoken]').value;
   var SIZES = [['small', 'Small', 'under 200'], ['mid', 'Mid-size', '200–4,999'], ['large', 'Large', '5,000+'], ['', 'Size unknown', '']];
 
@@ -460,6 +467,54 @@
   }
   setTimeout(watch, 600);
 
+  // Company filter: the chosen ones, then those in this search, or whatever matches what is typed.
+  var chosen = [], coSearch = 0;
+  function setChosen(names) {
+    chosen = names;
+    $('f-companies').value = names.join('|');
+    $('coLabel').textContent = !names.length ? 'Company' : names.length === 1 ? names[0] : names.length + ' companies';
+    $('coClear').hidden = !names.length;
+    $('f-keywords').required = !names.length;
+    noteFilters();
+  }
+  function coRow(name, jobs) {
+    var row = el('label', 'check'), box = el('input');
+    box.type = 'checkbox';
+    box.checked = chosen.some(function(c) { return c.toLowerCase() === name.toLowerCase(); });
+    box.addEventListener('change', function() {
+      var rest = chosen.filter(function(c) { return c.toLowerCase() !== name.toLowerCase(); });
+      setChosen(box.checked ? rest.concat(name) : rest);
+    });
+    row.append(box, el('span', '', name));
+    if (jobs) row.append(el('small', '', jobs.toLocaleString()));
+    return row;
+  }
+  async function showCompanies() {
+    var text = $('coFind').value.trim(), mine = ++coSearch, rows;
+    if (text.length < 2) {
+      var here = state.companies || [], names = here.map(function(c) { return c.name.toLowerCase(); });
+      rows = chosen.filter(function(c) { return !names.includes(c.toLowerCase()); }).map(function(c) { return coRow(c); })
+        .concat(here.map(function(c) { return coRow(c.name, c.jobs); }));
+      $('coList').replaceChildren.apply($('coList'), rows.length ? rows : [el('p', 'small muted', 'Type a name to find a company.')]);
+      return;
+    }
+    var data = await fetch('{% url "find_jobs_companies" %}?q=' + encodeURIComponent(text)).then(function(r) { return r.json(); }).catch(function() { return { companies: [] }; });
+    if (mine !== coSearch) return;
+    rows = data.companies.map(function(c) { return coRow(c.name, c.jobs); });
+    if (!data.companies.some(function(c) { return c.name.toLowerCase() === text.toLowerCase(); })) rows.push(coRow(text.replace(/\|/g, ' ')));
+    $('coList').replaceChildren.apply($('coList'), rows);
+  }
+  var coTimer;
+  $('coFind').addEventListener('input', function() { clearTimeout(coTimer); coTimer = setTimeout(showCompanies, 200); });
+  $('coFind').addEventListener('keydown', function(e) {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();  // tick the first match instead of searching
+    var box = $('coList').querySelector('input:not(:checked)');
+    if (box && this.value.trim()) { box.click(); this.value = ''; showCompanies(); }
+  });
+  $('coPop').addEventListener('toggle', function() { if (this.open) { $('coFind').value = ''; showCompanies(); $('coFind').focus(); } });
+  $('coClear').addEventListener('click', function() { setChosen([]); showCompanies(); });
+
   function showDateInputs() {
     var v = $('f-date').value;
     $('daysWrap').hidden = v !== 'days';
@@ -483,6 +538,7 @@
       data.jobs.forEach(function(j) { if (!ids.has(j.id)) { ids.add(j.id); jobs.push(j); } });
       state = { params: params, jobs: jobs, cursor: data.cursor,
                 outside: (cursor ? state.outside : 0) + data.outside_dates, boards: (cursor ? state.boards : []).concat(data.other_boards),
+                companies: data.companies || state.companies,
                 // How many matches are in Trackr's own collection, and how many of them are loaded.
                 total: data.total === null ? state.total : data.total, notice: data.notice,
                 own: (cursor ? state.own : 0) + (data.total === null ? 0 : Math.min(50, data.total - (cursor ? state.own : 0))), open: cursor ? state.open : null, picked: !!cursor && state.picked };
@@ -501,7 +557,7 @@
     e.preventDefault();
     var params = Object.fromEntries(new FormData(form));
     store(localStorage, FILTERS, params);
-    $('morePop').open = false;
+    $('morePop').open = $('coPop').open = false;
     run(params);
   });
   $('moreBtn').addEventListener('click', function() { run(state.params, state.cursor); });
@@ -521,6 +577,7 @@
   }
   form.addEventListener('input', noteFilters);
   showDateInputs();
+  setChosen($('f-companies').value.split('|').filter(Boolean));
   setResume({ filename: JSON.parse($('resume-name').textContent), years: JSON.parse($('resume-years-value').textContent), file: !!$('resume-has-file') });
   // Coming back from Track shows the same results without using another request.
   var last = read(sessionStorage, RESULTS);

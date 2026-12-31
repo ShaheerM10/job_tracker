@@ -820,6 +820,38 @@ class CollectionTests(TestCase):
         with patch('jobs.boards.has_index', return_value=False):
             self.check_search()
 
+    def check_companies(self):
+        both = [('Data Analyst', 'Stripe'), ('Data Analyst', 'Tiny Co')]
+        self.assertEqual(self.names(companies='stripe'), both[:1])
+        self.assertEqual(self.names(companies='Stripe|Tiny Co'), both)
+        self.assertEqual({c for _, c in self.names(keywords='', companies='Acme')}, {'Acme'})
+        self.assertEqual(len(self.names(keywords='', companies='Acme')), 2)
+        self.assertEqual(self.names(keywords='', companies='Acme', exclude='store'), [('Data Analyst', 'Acme')])
+        # The list still offers the other companies in this search.
+        self.assertEqual(self.search(companies='Stripe')['companies'], [{'name': n, 'jobs': 1} for n in ('Stripe', 'Acme', 'Tiny Co')])
+
+    def test_company_filter(self):
+        self.check_companies()
+        with patch('jobs.boards.has_index', return_value=False):
+            self.check_companies()
+
+    def test_company_filter_and_jsearch(self):
+        tesla = [{**JOB, 'employer_name': 'Tesla Motors, Inc.'}, {**JOB, 'job_id': '2', 'employer_name': 'Teslatech'}]
+        with override_settings(JSEARCH_API_KEY='k'), patch('jobs.job_search.requests.get', return_value=reply(tesla)) as get:
+            r = self.client.get(reverse('find_jobs_search'), {'keywords': 'data analyst', 'date': 'all', 'companies': 'Stripe'}).json()
+            get.assert_not_called()  # Trackr has all of Stripe's jobs
+            self.assertEqual(len(r['jobs']), 1)
+            r = self.client.get(reverse('find_jobs_search'), {'keywords': 'data analyst', 'date': 'all', 'companies': 'Tesla'}).json()
+        self.assertEqual([j['company'] for j in r['jobs']], ['Tesla Motors, Inc.'])
+        self.assertIn('at Tesla', get.call_args_list[0].kwargs['params']['query'])
+        self.assertIn('choose a company', self.client.get(reverse('find_jobs_search'), {'keywords': ''}).json()['error'])
+
+    def test_company_suggestions(self):
+        Board.objects.create(source='lever', slug='stripe2', name='stripe', job_count=5)
+        find = lambda q: self.client.get(reverse('find_jobs_companies'), {'q': q}).json()['companies']
+        self.assertEqual(find('str'), [{'name': 'Stripe', 'jobs': 7}])
+        self.assertEqual(find('s'), [])
+
     def test_sorts(self):
         self.assertEqual(self.names(sort='new')[0], ('Data Analyst', 'Tiny Co'))
         Resume.objects.create(user=self.user, filename='r.pdf', text='Built dashboards', years=0)

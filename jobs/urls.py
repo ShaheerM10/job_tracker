@@ -6,6 +6,7 @@ urlpatterns = [
     path('dashboard/', views.dashboard, name='dashboard'),
     path('find-jobs/', views.find_jobs, name='find_jobs'),
     path('find-jobs/search/', views.find_jobs_search, name='find_jobs_search'),
+    path('find-jobs/companies/', views.find_jobs_companies, name='find_jobs_companies'),
     path('find-jobs/progress/', views.find_jobs_progress, name='find_jobs_progress'),
     path('find-jobs/posting/<int:pk>/', views.find_jobs_posting, name='find_jobs_posting'),
     path('find-jobs/resume/', views.find_jobs_resume, name='find_jobs_resume'),

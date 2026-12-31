@@ -224,3 +224,6 @@ a.deal:hover { transform: translateY(-2px); box-shadow: var(--lift); } .deal[dra
 .ats { border-top: 1px solid var(--line); padding-top: 22px; } .ats > .btn { min-height: 38px; } .ats .small { margin-top: 10px; } .ats .points ul { gap: 6px; } .ats .points h4 { font-size: .9375rem; margin: 14px 0 6px; }
 .frame-none { grid-template-columns: 1fr; } .frame-none .list { border: 0; } .frame-none .more .btn { width: auto; }
 .collecting { background: #E7F0EC; color: var(--green-3); border-radius: 9px; padding: 9px 16px; margin-bottom: 12px; font-size: .9375rem; }
+.co-list { display: grid; gap: 2px; max-height: 300px; overflow-y: auto; margin: 0 -8px; }
+.co-list .check { padding: 8px; border-radius: 7px; } .co-list .check:hover { background: var(--soft); } .co-list .check span { flex: 1; min-width: 0; overflow-wrap: anywhere; } .co-list small { color: var(--ink-2); } .co-list > p { padding: 0 8px; }
+#coLabel { max-width: 220px; overflow: hidden; text-overflow: ellipsis; display: block; line-height: 44px; }

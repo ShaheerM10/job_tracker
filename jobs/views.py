@@ -285,6 +285,11 @@ def find_jobs_progress(request):
 
 
 @login_required
+def find_jobs_companies(request):
+    return JsonResponse({'companies': boards.companies(request.GET.get('q', '')[:100])})
+
+
+@login_required
 def find_jobs_posting(request, pk):
     """The full posting for a collected job whose list came without one."""
     job = get_object_or_404(BoardJob.objects.select_related('board'), pk=pk)

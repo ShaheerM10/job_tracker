@@ -22,7 +22,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.db import connection, transaction
-from django.db.models import BooleanField, Case, Count, F, IntegerField, Q, Sum, Value, When
+from django.db.models import BooleanField, Case, Count, F, IntegerField, Min, Q, Sum, Value, When
 from django.db.models.expressions import RawSQL
 from django.utils import timezone as dj_timezone
 
@@ -464,10 +464,47 @@ def _contains(options, *fields):
     return q
 
 
+def chosen(params):
+    """The companies picked in the company filter."""
+    return [c.strip() for c in params.get('companies', '').split('|') if c.strip()][:30]
+
+
+def _boards_named(names):
+    q = Q(pk__in=[])
+    for name in names:
+        q |= Q(name__iexact=name)
+    return Board.objects.filter(q)
+
+
+def not_collected(names):
+    """The ones Trackr has no jobs from."""
+    have = {n.lower() for n in _boards_named(names).filter(job_count__gt=0).values_list('name', flat=True)}
+    return [n for n in names if n.lower() not in have]
+
+
+def _merged(rows, order, limit):
+    """[(name, jobs, rank)] with a company's several job pages added together."""
+    out = {}
+    for name, jobs, rank in rows:
+        c = out.setdefault(name.lower(), {'name': name, 'jobs': 0, 'rank': rank})
+        c['jobs'] += jobs
+        c['rank'] = min(c['rank'], rank)
+    return [{'name': c['name'], 'jobs': c['jobs']} for c in sorted(out.values(), key=order)[:limit]]
+
+
+def companies(text):
+    """Companies whose name has this in it, for the company filter."""
+    text = text.strip()
+    if len(text) < 2:
+        return []
+    rows = Board.objects.filter(name__icontains=text, job_count__gt=0).order_by('rank', '-job_count').values_list('name', 'job_count', 'rank')[:500]
+    return _merged(rows, lambda c: (not c['name'].lower().startswith(text.lower()), c['rank'], -c['jobs']), 12)
+
+
 def _matching(params):
-    """(jobs that have the keywords, each marked `loose` if some are only in the description), or None."""
+    """(jobs that have the keywords, a condition for having them all in the title or company name), or None."""
     words = _words(params.get('keywords', ''))
-    if not words:
+    if not words and not (chosen(params) and not params.get('keywords', '').strip()):
         return None
     # The role ("analyst" in "python data analyst") must be in the title or company name. The other words can be anywhere.
     role = next((i for i in range(len(words) - 1, -1, -1) if not _is_skill(words[i])), None)
@@ -475,25 +512,25 @@ def _matching(params):
     unwanted = [w.strip().lower() for w in params.get('exclude', '').split(',') if re.search(r'\w', w)]
     if has_index():
         jobs = jobs.extra(where=[ROWS], params=[' AND '.join(
-            _in('title company' if i == role else 'title company body', options) for i, options in enumerate(words))])
+            _in('title company' if i == role else 'title company body', options) for i, options in enumerate(words))]) if words else jobs
         if unwanted:
             jobs = jobs.extra(where=['NOT ' + ROWS], params=[_in('title', [w + end for w in unwanted for end in ('', 's')])])
-        named = RawSQL(ROWS, [' AND '.join(_in('title company', options) for options in words)], output_field=BooleanField())
-        return jobs.annotate(loose=Case(When(named, then=0), default=1, output_field=IntegerField()))
+        return jobs, RawSQL(ROWS, [' AND '.join(_in('title company', options) for options in words)], output_field=BooleanField()) if words else None
     named = Q()
     for i, options in enumerate(words):
         named &= _contains(options, 'title', 'board__name')
         jobs = jobs.filter(_contains(options, 'title', 'board__name', *([] if i == role else ['text__skills'])))
     for w in unwanted:
         jobs = jobs.exclude(title__icontains=w)
-    return jobs.annotate(loose=Case(When(named, then=0), default=1, output_field=IntegerField()))
+    return jobs, named if words else None
 
 
 def find(params, today, start=None, end=None, resume=None, offset=0):
-    """(how many saved jobs fit, one page of them, best first)."""
-    jobs = _matching(params)
-    if jobs is None:
-        return 0, []
+    """(how many saved jobs fit, one page of them best first, the companies they are at)."""
+    found = _matching(params)
+    if found is None:
+        return 0, [], []
+    jobs, named = found
     country = params.get('country') or 'us'
     jobs = jobs.filter(Q(countries__contains=f',{country},') | Q(countries=''))
     if params.get('location', '').strip():
@@ -514,6 +551,15 @@ def find(params, today, start=None, end=None, resume=None, offset=0):
     if level:
         jobs = jobs.filter(level)
 
+    at = []
+    if not offset:  # before choosing companies, so others can still be added
+        rows = jobs.order_by().values_list('board__name').annotate(n=Count('pk'), rank=Min('board__rank'))
+        at = _merged(rows, lambda c: (c['rank'], -c['jobs']), 15)
+    names = chosen(params)
+    if names:
+        jobs = jobs.filter(board__in=list(_boards_named(names).values_list('pk', flat=True)))
+    jobs = jobs.annotate(loose=Case(When(named, then=0), default=1, output_field=IntegerField()) if named is not None else Value(0))
+
     newest = F('posted').desc(nulls_last=True)
     sort = params.get('sort', 'company')
     order = {'new': [newest, 'loose'], 'relevant': ['loose', 'board__rank', newest]}.get(sort, ['board__rank', 'loose', newest])
@@ -533,7 +579,7 @@ def find(params, today, start=None, end=None, resume=None, offset=0):
         pks = list(ordered.values_list('pk', flat=True)[offset:offset + PAGE])
     loose = dict(jobs.filter(pk__in=pks).values_list('pk', 'loose'))
     found = BoardJob.objects.select_related('board', 'text').in_bulk(pks)
-    return total, [details(found[pk], today, 1 - loose.get(pk, 0) / 2) for pk in pks if pk in found]
+    return total, [details(found[pk], today, 1 - loose.get(pk, 0) / 2) for pk in pks if pk in found], at
 
 
 def have(title, company):
