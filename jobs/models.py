@@ -40,6 +40,8 @@ class JobApplication(models.Model):
     applied_date = models.DateField(default=datetime.date.today)
     updated_at = models.DateTimeField(auto_now=True)
     notes = models.TextField(blank=True, null=True)
+    from_email = models.BooleanField(default=False)  # added by jobs/mail.py
+    title_missing = models.BooleanField(default=False)  # the email didn't say which job
 
     class Meta:
         ordering = ['-applied_date']
@@ -159,6 +161,53 @@ class FileRead(models.Model):
 
     def __str__(self):
         return self.part or 'All parts'
+
+
+class MailConnection(models.Model):
+    """Lets the script in someone's Google account send Trackr their application emails, and nothing else."""
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='mail_connection')
+    token_hash = models.CharField(max_length=64, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_seen = models.DateTimeField(blank=True, null=True)
+
+    def __str__(self):
+        return self.user.email
+
+
+class MailEvent(models.Model):
+    """What Trackr understood from one email, and what it did about it. The email itself isn't kept."""
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='mail_events')
+    message_id = models.CharField(max_length=200)
+    kind = models.CharField(max_length=10)  # applied, rejected
+    company = models.CharField(max_length=200)
+    title = models.CharField(max_length=200, blank=True)
+    day = models.DateField()
+    application = models.ForeignKey(JobApplication, on_delete=models.SET_NULL, blank=True, null=True, related_name='mail_events')
+    result = models.CharField(max_length=10)  # added, confirmed, rejected, choose, unmatched, undone
+    previous_status = models.CharField(max_length=20, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-day', '-pk']
+        constraints = [models.UniqueConstraint(fields=['user', 'message_id'], name='one_event_per_email')]
+
+    def __str__(self):
+        return f"{self.kind} at {self.company}"
+
+
+class ApplyClick(models.Model):
+    """A job someone went to apply for from Find jobs, which tells which one a confirmation email is about."""
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='apply_clicks')
+    job_title = models.CharField(max_length=200)
+    company = models.CharField(max_length=200)
+    location = models.CharField(max_length=200, blank=True)
+    salary_range = models.CharField(max_length=120, blank=True)
+    employment_type = models.CharField(max_length=20, blank=True)
+    job_link = models.CharField(max_length=1000, blank=True)
+    clicked_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.job_title} at {self.company}"
 
 
 class AuthToken(models.Model):

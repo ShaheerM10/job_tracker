@@ -376,6 +376,11 @@
     if (job.link) {
       var a = el('a', 'btn btn-main', 'Apply on ' + (job.platform === 'Company site' ? 'company site' : job.platform));
       a.href = job.link; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      // Helps match the confirmation email to this job.
+      a.addEventListener('click', function() {
+        fetch('{% url "find_jobs_applied" %}', { method: 'POST', keepalive: true, headers: { 'X-CSRFToken': csrf, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ job_title: job.title, company: job.company, location: job.location, salary_range: job.salary_range, employment_type: job.employment_type, job_link: job.link }) }).catch(function() {});
+      });
       go.append(a);
     } else if (job.seen_on) go.append.apply(go, findOriginal(job));
     top.append(co, go);

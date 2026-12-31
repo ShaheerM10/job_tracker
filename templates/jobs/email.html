@@ -1,0 +1,61 @@
+{% extends 'app_base.html' %}
+{% block title %}Email tracking | Trackr{% endblock %}
+{% block page_content %}
+<div class="page-head"><div><h1>Email tracking</h1><p>Adds the jobs you apply for and marks rejections, from the emails companies send you.</p></div></div>
+
+{% if ask %}
+<section class="panel mail-ask"><h2>Which application was it?</h2><p class="muted">These rejections don't say enough to be sure.</p>
+  {% for e in ask %}
+  <form method="post" class="mail-row">{% csrf_token %}<input type="hidden" name="event" value="{{ e.pk }}">
+    <div><b>{{ e.company }}</b><span class="muted">{% if e.title %}{{ e.title }}, {% endif %}{{ e.day|date:"M j" }}</span></div>
+    <select name="application" class="form-select" aria-label="Application at {{ e.company }}"><option value="">Pick one</option>{% for a in e.options %}<option value="{{ a.pk }}">{{ a.job_title }}, applied {{ a.applied_date|date:"M j" }}</option>{% endfor %}</select>
+    <button class="btn btn-main btn-sm" name="action" value="choose">Mark rejected</button><button class="btn btn-sm" name="action" value="dismiss">Dismiss</button>
+  </form>
+  {% endfor %}
+</section>
+{% endif %}
+
+{% if script %}
+<section class="panel mail-steps"><h2>Set up your Gmail</h2>
+  <p class="muted">This takes about five minutes, once. The key below is shown only now.</p>
+  <ol>
+    <li><p>Open <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener noreferrer">a new Google script</a>, signed in to the Gmail you apply with. Name it Trackr.</p></li>
+    <li><p>Delete what is in <b>Code.gs</b> and paste this in its place.</p><button type="button" class="btn btn-main btn-sm" data-copy="code">Copy the script</button><textarea id="code" class="form-textarea code" rows="6" readonly aria-label="Script">{{ script }}</textarea></li>
+    <li><p>Click the gear, <b>Project Settings</b>, and tick <b>Show "appsscript.json" manifest file in editor</b>. Go back to the editor, open <b>appsscript.json</b> and replace everything in it with this. It is what limits the script to reading.</p><button type="button" class="btn btn-main btn-sm" data-copy="manifest">Copy the settings</button><textarea id="manifest" class="form-textarea code" rows="6" readonly aria-label="Settings">{{ manifest }}</textarea></li>
+    <li><p>Save both files. Open <b>Code.gs</b>, choose <b>start</b> in the list next to Debug, and click <b>Run</b>.</p></li>
+    <li><p>Google asks for permission and says it hasn't verified this app, because it is your own. Click <b>Advanced</b>, then <b>Go to Trackr</b>, then allow it.</p></li>
+  </ol>
+  <a class="btn" href="{% url 'email_tracking' %}">I've done this</a>
+</section>
+{% elif connection %}
+<section class="panel mail-state"><div><h2>{% if connection.last_seen %}Gmail is connected{% else %}Waiting for your script{% endif %}</h2>
+  <p class="muted">{% if connection.last_seen %}Last heard from {{ connection.last_seen|timesince }} ago.{% else %}Run <b>start</b> in your Google script, then refresh this page. If you lost the script, set it up again.{% endif %}</p></div>
+  <form method="post" class="actions">{% csrf_token %}<button class="btn btn-sm" name="action" value="connect">Set up again</button><button class="btn btn-sm" name="action" value="disconnect">Disconnect</button></form></section>
+{% else %}
+<section class="panel"><h2>Connect your Gmail</h2>
+  <ul class="mail-points"><li>A confirmation email adds the job, unless you already track it.</li><li>If you track it yourself later, the two become one, with your resume.</li><li>A rejection changes the status. You can undo it here.</li>
+    <li>It uses a small script in your own Google account that can only read. It sends Trackr the emails that look like job applications, and Trackr keeps the company, job and date, not the email.</li></ul>
+  <form method="post">{% csrf_token %}<button class="btn btn-main" name="action" value="connect">Set up Gmail</button></form></section>
+{% endif %}
+
+{% if events %}
+<section class="panel mail-found"><h2>Found in your email</h2>
+  {% for e in events %}
+  <form method="post" class="mail-row">{% csrf_token %}<input type="hidden" name="event" value="{{ e.pk }}">
+    <div><b>{% if e.application %}<a href="{% url 'application_detail' e.application.pk %}">{{ e.application.job_title }}</a>{% else %}{{ e.title|default:"Job not named" }}{% endif %}</b><span class="muted">{{ e.company|default:"Company not named" }}, {{ e.day|date:"M j" }}</span></div>
+    <span class="mail-what">{% if e.result == 'added' %}Added{% elif e.result == 'confirmed' %}Confirmed, already tracked{% elif e.result == 'rejected' %}Marked as rejected{% elif e.kind == 'rejected' %}Rejection, not tracked{% else %}Not added{% endif %}</span>
+    {% if e.result == 'unmatched' %}<button class="btn btn-sm" name="action" value="dismiss">Dismiss</button>{% elif e.result != 'confirmed' %}<button class="btn btn-sm" name="action" value="undo">Undo</button>{% endif %}
+  </form>
+  {% endfor %}
+</section>
+{% endif %}
+<script>
+document.querySelectorAll('[data-copy]').forEach(function(b) {
+  b.addEventListener('click', async function() {
+    var box = document.getElementById(b.dataset.copy), was = b.textContent;
+    try { await navigator.clipboard.writeText(box.value); } catch (e) { box.select(); document.execCommand('copy'); }
+    b.textContent = 'Copied'; setTimeout(function() { b.textContent = was; }, 2000);
+  });
+});
+</script>
+{% endblock %}

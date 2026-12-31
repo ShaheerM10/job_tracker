@@ -12,6 +12,7 @@ urlpatterns = [
     path('find-jobs/resume/', views.find_jobs_resume, name='find_jobs_resume'),
     path('find-jobs/ats/', views.find_jobs_ats, name='find_jobs_ats'),
     path('find-jobs/track/', views.find_jobs_track, name='find_jobs_track'),
+    path('find-jobs/applied/', views.find_jobs_applied, name='find_jobs_applied'),
     path('find-jobs/tailored/', views.find_jobs_tailored, name='find_jobs_tailored'),
     path('find-jobs/match/', views.find_jobs_match, name='find_jobs_match'),
     path('find-jobs/company-sizes/', views.find_jobs_company_sizes, name='find_jobs_company_sizes'),
@@ -37,6 +38,8 @@ urlpatterns = [
     path('api/applications/',  views.api_applications, name='api_applications'),
     path('api/scrape/',        views.api_scrape,       name='api_scrape'),
     path('api/auth/extension-token/', views.api_extension_token, name='api_extension_token'),
+    path('email/', views.email_tracking, name='email_tracking'),
+    path('email/in/', views.email_in, name='email_in'),
     path('settings/', views.user_settings, name='user_settings'),
 ]
 # Already imported views above

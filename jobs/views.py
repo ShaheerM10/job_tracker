@@ -7,6 +7,7 @@ from django.core.files import File
 from django.core.paginator import Paginator
 from django.db.models import Count, Q
 from django.db.models.functions import TruncMonth
+from django.conf import settings
 from django.utils import timezone
 from django.http import FileResponse, Http404, JsonResponse
 from django.urls import reverse
@@ -14,10 +15,11 @@ from datetime import timedelta
 import hashlib
 import os
 import json
-from .models import BoardJob, JobApplication, Resume, TailoredResume
+from .models import ApplyClick, BoardJob, JobApplication, MailConnection, MailEvent, Resume, TailoredResume
 from .forms import JobApplicationForm
-from . import ats_check, boards, company_size, feeds, job_search, resume_match
+from . import ats_check, boards, company_size, feeds, job_search, mail, resume_match
 from .apply_links import clean_link
+from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from zoneinfo import ZoneInfo
 import django.utils.timezone as dj_tz
@@ -218,6 +220,7 @@ def application_list(request):
         'status_choices': JobApplication.STATUS_CHOICES,
         'current_status': status_filter,
         'search': search,
+        'mail_questions': MailEvent.objects.filter(user=request.user, result='choose').count(),
         'base_qs': base_qs,
     }
     return render(request, 'jobs/list.html', context)
@@ -226,7 +229,7 @@ def application_list(request):
 @login_required
 def find_jobs(request):
     boards.collect_in_background()
-    links = JobApplication.objects.filter(user=request.user).exclude(job_link=None).exclude(job_link='')
+    links = _tracked(request.user).exclude(job_link=None).exclude(job_link='')
     return render(request, 'jobs/find.html', {
         'countries': job_search.COUNTRIES,
         'dates': job_search.DATES,
@@ -246,6 +249,11 @@ def find_jobs_search(request):
         return JsonResponse(job_search.search(request.GET, request.user.pk, timezone.localdate(), resume))
     except job_search.JobSearchError as e:
         return JsonResponse({'error': str(e)}, status=502)
+
+
+def _tracked(user):
+    """Applications that are finished with. One added from an email can still be tracked, which adds the resume to it."""
+    return JobApplication.objects.filter(user=user).exclude(Q(from_email=True) & (Q(resume='') | Q(resume=None)))
 
 
 def _job_key(link, job_id=''):
@@ -424,7 +432,7 @@ def find_jobs_track(request):
     def text(name):
         return request.POST.get(name, '').strip()[:JobApplication._meta.get_field(name).max_length]
     link, choice = clean_link(request.POST.get('job_link')), request.POST.get('choice')
-    if link and JobApplication.objects.filter(user=request.user, job_link=link).exists():
+    if link and _tracked(request.user).filter(job_link=link).exists():
         return JsonResponse({'error': 'You already track this job.', 'tracked': True}, status=409)
     upload = request.FILES.get('resume') if choice == 'new' else None
     if choice == 'new' and (not upload or not upload.name.lower().endswith(('.pdf', '.doc', '.docx')) or upload.size > resume_match.MAX_BYTES):
@@ -444,9 +452,93 @@ def find_jobs_track(request):
     app.user = request.user
     app.save()
     attached = upload.name if upload else source.filename if _attach_resume(app, source) else ''
+    mail.merge(app)
     note = f'Saved with {attached}.' if attached else (
         "Saved, but your resume couldn't be attached. Upload it again under Resume added." if choice in ('saved', 'tailored') else 'Saved without a resume.')
     return JsonResponse({'url': reverse('application_detail', args=[app.pk]), 'note': note})
+
+
+@login_required
+@require_POST
+def find_jobs_applied(request):
+    """Remember that someone went to apply for a job, to recognise the confirmation email. See jobs/mail.py."""
+    try:
+        job = json.loads(request.body)
+    except ValueError:
+        job = None
+    if not isinstance(job, dict) or not job.get('job_title') or not job.get('company'):
+        return JsonResponse({'error': 'No job given.'}, status=400)
+    names = ('job_title', 'company', 'location', 'salary_range', 'employment_type', 'job_link')
+    fields = {n: str(job.get(n) or '').strip()[:ApplyClick._meta.get_field(n).max_length] for n in names}
+    fields['job_link'] = clean_link(fields['job_link'])
+    ApplyClick.objects.filter(user=request.user, clicked_at__lt=timezone.now() - timedelta(days=14)).delete()
+    ApplyClick.objects.create(user=request.user, **fields)
+    return JsonResponse({'ok': True})
+
+
+@login_required
+def email_tracking(request):
+    """Connect Gmail, and see what was found in it."""
+    connection, script = MailConnection.objects.filter(user=request.user).first(), ''
+    if request.method == 'POST':
+        action = request.POST.get('action')
+        if action == 'connect':
+            token = mail.connect(request.user)
+            connection = MailConnection.objects.get(user=request.user)
+            source = (settings.BASE_DIR / 'jobs' / 'gmail_script.js').read_text(encoding='utf-8')
+            script = source.replace('TRACKR_URL', request.build_absolute_uri(reverse('email_in'))).replace('TRACKR_KEY', token)
+        else:
+            if action == 'disconnect':
+                MailConnection.objects.filter(user=request.user).delete()
+                messages.success(request, 'Gmail is disconnected. The script turns itself off the next time it runs.')
+            event = MailEvent.objects.filter(user=request.user, pk=request.POST.get('event') if request.POST.get('event', '').isdigit() else 0).first()
+            if event and action == 'undo':
+                mail.undo(event)
+                messages.success(request, 'Undone.')
+            elif event and action == 'dismiss' and event.result in ('choose', 'unmatched'):
+                event.result = 'undone'
+                event.save(update_fields=['result'])
+            elif event and action == 'choose' and event.result == 'choose':
+                app = next((a for a in mail.options(event) if str(a.pk) == request.POST.get('application')), None)
+                if app:
+                    mail.choose(event, app)
+                    messages.success(request, f'{app.job_title} at {app.company} is marked as rejected.')
+                else:
+                    messages.error(request, 'Pick which application it was.')
+            return redirect('email_tracking')
+    events = list(MailEvent.objects.filter(user=request.user).exclude(result='undone').select_related('application'))
+    ask = [e for e in events if e.result == 'choose']
+    for e in ask:
+        e.options = mail.options(e)
+    response = render(request, 'jobs/email.html', {
+        'connection': connection, 'script': script, 'ask': ask, 'events': [e for e in events if e.result != 'choose'][:40],
+        'manifest': json.dumps({
+            'timeZone': request.session.get('timezone') or 'America/Los_Angeles', 'runtimeVersion': 'V8', 'exceptionLogging': 'STACKDRIVER',
+            'dependencies': {'enabledAdvancedServices': [{'userSymbol': 'Gmail', 'version': 'v1', 'serviceId': 'gmail'}]},
+            'oauthScopes': ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/script.external_request',
+                            'https://www.googleapis.com/auth/script.scriptapp'],
+        }, indent=2),
+    })
+    if script:
+        response['Cache-Control'] = 'no-store'
+    return response
+
+
+@csrf_exempt
+@require_POST
+def email_in(request):
+    """Where the script in someone's Google account sends the emails it finds."""
+    connection = mail.connection_for(request.headers.get('Authorization'))
+    if not connection:
+        return JsonResponse({'error': 'Not connected.'}, status=401)
+    try:
+        found = json.loads(request.body)['messages']
+        assert isinstance(found, list) and len(found) <= 50 and all(isinstance(m, dict) for m in found)
+    except (ValueError, KeyError, TypeError, AssertionError):
+        return JsonResponse({'error': 'Not understood.'}, status=400)
+    events = [mail.receive(connection.user, m) for m in sorted(found, key=lambda m: str(m.get('day')))]
+    MailConnection.objects.filter(pk=connection.pk).update(last_seen=timezone.now())
+    return JsonResponse({'ok': True, 'used': sum(e is not None for e in events)})
 
 
 @login_required
@@ -506,6 +598,7 @@ def add_application(request):
             app.user = request.user
             app.save()
             _use_saved_if_asked(request, app)
+            mail.merge(app)
             return redirect('dashboard')
     else:
         local_today = timezone.localdate()
@@ -520,7 +613,10 @@ def edit_application(request, pk):
     if request.method == 'POST':
         form = JobApplicationForm(request.POST, request.FILES, instance=app)
         if form.is_valid():
-            _use_saved_if_asked(request, form.save())
+            saved = form.save(commit=False)
+            saved.title_missing = saved.title_missing and 'job_title' not in form.changed_data
+            saved.save()
+            _use_saved_if_asked(request, saved)
             return redirect('application_list')
     else:
         form = JobApplicationForm(instance=app)
@@ -1237,6 +1333,7 @@ def api_applications(request):
             _attach_resume(app, TailoredResume.objects.filter(user=user, job_key=key).first()
                            or Resume.objects.filter(user=user).first())
 
+        mail.merge(app)
         return _json({'ok': True, 'id': app.pk, 'resume': os.path.basename(app.resume.name or ''),
                       'company': app.company, 'job_title': app.job_title}, 201)
 

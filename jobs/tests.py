@@ -15,11 +15,11 @@ from django.db import connection
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from . import boards, company_size, feeds, job_search, resume_match, stapply, views
+from . import boards, company_size, feeds, job_search, mail, resume_match, stapply, views
 from .apply_links import best_link, platform
 from .companies import tier
 from .places import countries_in
-from .models import AuthToken, Board, BoardJob, JobApplication, Resume, TailoredResume
+from .models import AuthToken, Board, BoardJob, JobApplication, MailConnection, MailEvent, Resume, TailoredResume
 
 JOB = {
     'job_id': '1', 'job_title': 'React Developer', 'employer_name': 'Acme',
@@ -1134,3 +1134,164 @@ class TrackTests(TestCase):
     def test_long_values_are_cut(self):
         self.track('none', job_title='x' * 400, location='y' * 900)
         self.assertEqual(len(JobApplication.objects.get().location), 200)
+
+
+GOT_IT = "Hi, thanks for applying to {c}! We've received your application for the {t} role. If you are not selected, we'll let you know."
+NO = 'Hi, thank you for applying to the {t} role at {c}. Unfortunately, we will not be moving forward with your application.'
+
+
+@override_settings(MEDIA_ROOT=tempfile.mkdtemp())
+class MailTests(TestCase):
+    """Applications and rejections found in email."""
+
+    def setUp(self):
+        self.user = User.objects.create_user('a', 'a@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.key = mail.connect(self.user)
+        self.n = 0
+
+    def send(self, text, company='Amazon', title='Data Engineer', days=0, key=None, subject='Your application', **more):
+        self.n += 1
+        body = {'messages': [{'id': f'm{self.n}', 'from': f'{company} Careers <no-reply@greenhouse-mail.io>', 'subject': subject,
+                              'text': text.format(c=company, t=title), 'day': str(date.today() - timedelta(days=days)), **more}]}
+        return self.client.post(reverse('email_in'), json.dumps(body), content_type='application/json', headers={'Authorization': f'Bearer {key or self.key}'})
+
+    def track(self, title='Data Engineer', company='Amazon', days=0, **more):
+        return JobApplication.objects.create(user=self.user, job_title=title, company=company, applied_date=date.today() - timedelta(days=days), **more)
+
+    def apps(self):
+        return sorted(JobApplication.objects.values_list('job_title', 'company', 'status'))
+
+    def act(self, action, **more):
+        return self.client.post(reverse('email_tracking'), {'action': action, **more}, follow=True)
+
+    def test_reads_emails(self):
+        for subject, sender, text, kind, title, company in [
+            ('Shaheer, your application was sent to Amazon', 'LinkedIn <jobs-noreply@linkedin.com>', 'Your application was sent to Amazon\n\nBI Engineer II\nAmazon\nBellevue, WA', 'applied', 'BI Engineer II', 'Amazon'),
+            ('Indeed Application: Data Analyst', 'Indeed Apply <x@indeed.com>', 'The following items were sent to Tarro. Good luck!', 'applied', 'Data Analyst', 'Tarro'),
+            ('Thank you', 'nvidia@myworkday.com', 'We have received your application for the position of Senior Data Engineer - JR1998877. Unfortunately, only those selected will be contacted.', 'applied', 'Senior Data Engineer', 'Nvidia'),
+            ('Update', 'Datadog Recruiting <no-reply@datadoghq.com>', 'Thank you for applying to the Deal Desk Analyst position. We have decided to move forward with other candidates.', 'rejected', 'Deal Desk Analyst', 'Datadog'),
+            ('Tesla Update', 'Tesla <x@tesla.com>', "While we won't be moving forward with your application for Data Engineer, Quality at this time, if you see another role please apply.", 'rejected', 'Data Engineer, Quality', 'Tesla'),
+            ('An update', 'OpenAI <x@ashbyhq.com>', '<html><style>p{}</style><p>Thanks for applying for the Analytics Engineer role at OpenAI.</p><p>We decided not to proceed.</p></html>', 'rejected', 'Analytics Engineer', 'OpenAI'),
+        ]:
+            found = mail.read(subject, sender, text)
+            self.assertEqual((found['kind'], found['title'], found['companies'][0]), (kind, title, company), subject)
+
+    def test_ignores_other_emails(self):
+        for subject, text in [('Lunch?', 'Are you free?'), ('Finish your application to Meta', 'Complete your application for Data Engineer.'),
+                              ('30 new jobs for you', 'You applied to similar jobs.'), ('Your credit card application', 'We received your application. Unfortunately we are unable to offer you this card.'),
+                              ('Interview', 'We would like to interview you for the Data Analyst role.')]:
+            self.assertIsNone(mail.read(subject, 'X <x@x.com>', text), subject)
+
+    def test_adds_what_is_not_tracked(self):
+        self.assertEqual(self.send(GOT_IT).json(), {'ok': True, 'used': 1})
+        app = JobApplication.objects.get()
+        self.assertEqual((app.job_title, app.company, app.from_email, bool(app.resume)), ('Data Engineer', 'Amazon', True, False))
+        self.assertContains(self.client.get(reverse('application_list')), 'From email')
+        self.send(GOT_IT, subject='Another confirmation')
+        self.assertEqual(len(self.apps()), 1)
+
+    def test_already_tracked(self):
+        self.track('Data Engineer II')
+        self.track('Data Analyst')
+        self.send(GOT_IT)
+        self.assertEqual(len(self.apps()), 2)
+        self.assertEqual(MailEvent.objects.get().application.job_title, 'Data Engineer II')
+
+    def test_another_job_at_the_same_company(self):
+        self.track('Data Analyst')
+        self.send(GOT_IT)
+        self.assertEqual([t for t, *_ in self.apps()], ['Data Analyst', 'Data Engineer'])
+
+    def test_no_title_uses_the_job_that_was_opened(self):
+        self.client.post(reverse('find_jobs_applied'), json.dumps({'job_title': 'Data Engineer, Trade', 'company': 'Amazon', 'job_link': 'https://x.com/9'}), content_type='application/json')
+        self.send('Thank you for applying to Amazon.')
+        app = JobApplication.objects.get()
+        self.assertEqual((app.job_title, app.job_link, app.title_missing), ('Data Engineer, Trade', 'https://x.com/9', False))
+
+    def test_no_title_at_all(self):
+        self.send('Thank you for applying to Amazon.')
+        app = JobApplication.objects.get()
+        self.assertEqual((app.job_title, app.title_missing), (mail.NO_TITLE, True))
+        self.assertContains(self.client.get(reverse('application_list')), 'add the job title')
+        self.client.post(reverse('edit_application', args=[app.pk]), {'job_title': 'Analyst', 'company': 'Amazon', 'status': 'applied', 'applied_date': date.today()})
+        self.assertFalse(JobApplication.objects.get().title_missing)
+
+    def test_details_come_from_the_collection(self):
+        board = Board.objects.create(source='ashby', slug='amazon', name='Amazon')
+        for n, title in enumerate(['Data Engineer', 'Data Engineer, Ads']):
+            BoardJob.objects.create(board=board, job_id=n, title=title, url=f'https://amazon.jobs/{n}', location='Austin, TX', digest='')
+        self.send(GOT_IT)
+        self.assertEqual(JobApplication.objects.get().job_link, 'https://amazon.jobs/0')
+
+    def test_tracking_it_later_makes_one(self):
+        self.send(GOT_IT, days=1)
+        Resume.objects.create(user=self.user, filename='r.pdf', text='', file=SimpleUploadedFile('r.pdf', b'r'))
+        self.client.post(reverse('find_jobs_track'), {'choice': 'saved', 'job_title': 'Data Engineer', 'company': 'Amazon', 'job_link': 'https://x.com/1'})
+        app = JobApplication.objects.get()
+        self.assertEqual((app.from_email, bool(app.resume), app.applied_date), (False, True, date.today() - timedelta(days=1)))
+        self.assertEqual(MailEvent.objects.get().application, app)
+
+    def test_tracking_a_different_job_keeps_both(self):
+        self.send(GOT_IT)
+        self.client.post(reverse('find_jobs_track'), {'choice': 'none', 'job_title': 'Data Analyst', 'company': 'Amazon'})
+        self.assertEqual(len(self.apps()), 2)
+
+    def test_rejection_and_undo(self):
+        self.track(days=20, status='screening')
+        self.track('Data Analyst', days=5)
+        self.send(NO)
+        self.assertEqual([s for *_, s in self.apps()], ['applied', 'rejected'])
+        self.act('undo', event=MailEvent.objects.get().pk)
+        self.assertEqual([s for *_, s in self.apps()], ['applied', 'screening'])
+
+    def test_rejection_that_is_not_clear_asks(self):
+        self.track('Data Analyst')
+        self.track('Data Scientist')
+        self.send('Thank you for applying to Amazon. Unfortunately, we have decided to pursue other candidates.')
+        self.assertEqual({s for *_, s in self.apps()}, {'applied'})
+        self.assertContains(self.client.get(reverse('application_list')), '1 email to check')
+        event, app = MailEvent.objects.get(), JobApplication.objects.get(job_title='Data Scientist')
+        self.assertContains(self.client.get(reverse('email_tracking')), 'Which application was it?')
+        self.act('choose', event=event.pk, application=app.pk)
+        self.assertEqual(self.apps(), [('Data Analyst', 'Amazon', 'applied'), ('Data Scientist', 'Amazon', 'rejected')])
+
+    def test_rejection_for_something_else(self):
+        self.track('Data Analyst')
+        self.track(company='Meta')
+        self.send(NO)  # a data engineer at Amazon
+        self.assertEqual({s for *_, s in self.apps()}, {'applied'})
+
+    def test_old_confirmations_are_left_out(self):
+        self.track(days=90)
+        self.send(GOT_IT, company='Meta', days=80, old=True)
+        self.send(NO, days=70, old=True)
+        self.assertEqual(self.apps(), [('Data Engineer', 'Amazon', 'rejected')])
+
+    def test_same_email_twice(self):
+        self.send(GOT_IT)
+        self.act('undo', event=MailEvent.objects.get().pk)
+        self.n = 0
+        self.send(GOT_IT)
+        self.assertEqual(self.apps(), [])
+
+    def test_key(self):
+        self.assertEqual(self.send(GOT_IT, key='wrong').status_code, 401)
+        self.assertFalse(MailConnection.objects.filter(token_hash=self.key).exists())
+        page = self.act('connect')
+        self.assertContains(page, 'http://testserver/email/in/')
+        self.assertNotContains(page, 'TRACKR_KEY')
+        self.assertEqual(self.send(GOT_IT).status_code, 401)  # the old one stops working
+        self.act('disconnect')
+        self.assertFalse(MailConnection.objects.exists())
+
+    def test_bad_requests(self):
+        for body in ('x', '[]', '{"messages": 3}', '{"messages": [3]}'):
+            r = self.client.post(reverse('email_in'), body, content_type='application/json', headers={'Authorization': f'Bearer {self.key}'})
+            self.assertEqual(r.status_code, 400)
+
+    def test_other_peoples_events(self):
+        self.send(GOT_IT)
+        self.client.force_login(User.objects.create_user('b', 'b@example.com', 'pw'))
+        self.act('undo', event=MailEvent.objects.get().pk)
+        self.assertEqual(len(self.apps()), 1)

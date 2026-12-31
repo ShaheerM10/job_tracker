@@ -7,14 +7,14 @@
 <div class="tools"><nav class="tabs" aria-label="Filter by status">
   <a href="{% url 'application_list' %}" {% if not current_status %}aria-current="page"{% endif %}>All</a>
   {% for value, label in status_choices %}<a href="?status={{ value }}" {% if current_status == value %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
-</nav></div>
+</nav><a class="tools-link" href="{% url 'email_tracking' %}">{% if mail_questions %}{{ mail_questions }} email{{ mail_questions|pluralize }} to check{% else %}Email tracking{% endif %}</a></div>
 {% if apps %}
 {% csrf_token %}
 <ul class="apps">
   {% for app in apps %}
   <li class="app">
     {% include 'jobs/_logo.html' with company=app.company size='' %}
-    <div><h3><a href="{% url 'application_detail' app.pk %}">{{ app.job_title }}</a></h3><span class="muted">{{ app.company }}</span></div>
+    <div><h3><a href="{% url 'application_detail' app.pk %}">{{ app.job_title }}</a></h3><span class="muted">{{ app.company }}</span>{% if app.from_email %}<span class="from-mail">From email{% if app.title_missing %}, <a href="{% url 'edit_application' app.pk %}">add the job title</a>{% endif %}</span>{% endif %}</div>
     <div class="app-pay">{{ app.salary_range|default:"" }}<span>{{ app.location|default:"" }}</span></div>
     <div class="app-status"><select class="status s-{{ app.status }}" data-pk="{{ app.pk }}" data-was="{{ app.status }}" aria-label="Status for {{ app.job_title }} at {{ app.company }}">
       {% for value, label in status_choices %}<option value="{{ value }}" {% if app.status == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>

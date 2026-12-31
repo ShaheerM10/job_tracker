@@ -68,3 +68,9 @@ aren't kept, only the skills and experience they ask for.
 About half the company list came only from job-board-aggregator, whose data is CC BY-NC 4.0, so remove those before any commercial use.
 
 Town names are from [GeoNames](https://www.geonames.org) (CC BY 4.0).
+
+## Email tracking
+
+Account menu > Email tracking adds applications and marks rejections from emails in Gmail. A read-only script in the user's own Google
+account (`jobs/gmail_script.js`) sends the likely ones to `/email/in/` every 15 minutes, and `jobs/mail.py` reads them by keyword and
+matches them. Trackr keeps the company, job title and date, not the email.

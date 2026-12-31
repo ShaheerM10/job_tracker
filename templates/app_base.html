@@ -12,7 +12,7 @@
   <div class="bar-end">
     <a href="{% url 'add_application' %}" class="btn btn-sm"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add application</a>
     <details class="pop me"><summary aria-label="Account"><span class="face">{% firstof user.first_name.0 user.email.0 user.username.0 as initial %}{{ initial|upper }}</span></summary>
-      <div class="pop-box"><b>{{ user.get_full_name|default:user.email }}</b><a href="{% url 'user_settings' %}">Settings</a><a href="{% url 'logout' %}">Sign out</a></div></details>
+      <div class="pop-box"><b>{{ user.get_full_name|default:user.email }}</b><a href="{% url 'email_tracking' %}">Email tracking</a><a href="{% url 'user_settings' %}">Settings</a><a href="{% url 'logout' %}">Sign out</a></div></details>
   </div>
 </div></header>
 <main class="page {% block page_class %}{% endblock %}">{% block page_content %}{% endblock %}</main>
