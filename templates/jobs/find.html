@@ -4,7 +4,7 @@
 {% block page_content %}
 {% csrf_token %}
 <h1 class="sr">Find jobs</h1>
-<form id="findForm" class="filters">
+<form id="findForm" class="filters" novalidate>
   <label class="query"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg><input id="f-keywords" name="keywords" maxlength="200" required aria-label="Skill or job title" placeholder="Skill or job title"><button class="btn btn-main btn-sm" id="findBtn">Search</button></label>
   <input class="pill" id="f-location" name="location" maxlength="100" aria-label="City or state" placeholder="City or state">
   <select class="pill" id="f-date" name="date" aria-label="Date posted">{% for v, l in dates %}<option value="{{ v }}">{{ l }}</option>{% endfor %}</select>
@@ -31,7 +31,7 @@
   <details class="pop" id="resumePop"><summary class="pill" id="resumeLabel">Add resume</summary>
     <div class="pop-box pop-wide">
       <p id="resumeText"></p>
-      <label id="yearsWrap"><span class="label">Years of experience</span><input class="form-input" type="number" id="resumeYears" min="0" max="60" step="0.5"></label>
+      <label id="yearsWrap"><span class="label">Years of experience</span><input class="form-input" type="number" id="resumeYears" min="0" max="60" step="any"></label>
       <input type="file" id="resumeFile" accept=".pdf,.docx,.txt" hidden>
       <div class="actions"><button type="button" class="btn btn-main btn-sm" id="resumeUpload"></button><button type="button" class="btn btn-sm" id="resumeRemove">Remove</button></div>
       <p class="field-error" id="resumeError" role="alert" hidden></p>
@@ -656,6 +656,8 @@
 
   form.addEventListener('submit', function(e) {
     e.preventDefault();
+    // Checked here, as browsers block a search without a word when a field in a closed menu has an odd value.
+    if (!$('f-keywords').checkValidity()) return $('f-keywords').reportValidity();
     var params = Object.fromEntries(new FormData(form));
     store(localStorage, FILTERS, params);
     $('morePop').open = $('coPop').open = false;

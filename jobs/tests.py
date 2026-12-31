@@ -394,6 +394,10 @@ class PageTests(TestCase):
         self.assertEqual([q['days'] for q in r.context['quiet']], [60])
         self.assertNotContains(r, 'class="board"')
 
+    def test_a_hidden_field_cannot_block_a_search(self):
+        Resume.objects.create(user=self.user, filename='r.pdf', text='SQL', years=3.7)
+        self.assertContains(self.client.get(reverse('find_jobs')), '<form id="findForm" class="filters" novalidate>')
+
     def test_odd_company_names(self):
         for company in ('R/GA', '', '/', '..', 'A?b#c', "O'Neil \"Q\" \\", '日本', '%zz'):
             JobApplication.objects.all().delete()
