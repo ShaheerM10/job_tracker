@@ -60,4 +60,11 @@ The company list was built from [SimplifyJobs](https://github.com/SimplifyJobs),
 (CC BY 4.0), [7bshiup/ats-career-boards](https://github.com/7bshiup/ats-career-boards) (CC BY 4.0),
 [job-board-aggregator](https://github.com/Riley-Dorrington/job-board-aggregator), [workday-jobs-api](https://github.com/Perufitlife/workday-jobs-api),
 [gilmetdinov/ats-job-boards](https://github.com/gilmetdinov/ats-job-boards) and [ats-company-slugs](https://github.com/datakit457/ats-company-slugs).
+Jobs that Trackr didn't collect itself are added from [Stapply's free daily file](https://data.stapply.ai) (CC0): US jobs from the
+last 30 days, up to 500,000. A hosted site does this by itself; elsewhere run `python manage.py collect_jobs --file`, or set `JOB_FILE=True`.
+`JOB_FILE=False` turns it off, and `JOB_FILE_DAYS` and `JOB_FILE_LIMIT` change how much is kept. Descriptions belong to the employers and
+aren't kept, only the skills and experience they ask for.
+
+About half the company list came only from job-board-aggregator, whose data is CC BY-NC 4.0, so remove those before any commercial use.
+
 Town names are from [GeoNames](https://www.geonames.org) (CC BY 4.0).

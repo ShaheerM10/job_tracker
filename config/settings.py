@@ -72,6 +72,11 @@ JOB_COMPANIES = int(os.environ.get('JOB_COMPANIES') or 0)
 # Workday turns away hosted servers, so a hosted site leaves it out unless COLLECT_WORKDAY=True. Instead,
 # `manage.py collect_jobs --live` on a home computer saves Workday jobs into the site's database (LIVE_DATABASE_URL in .env).
 COLLECT_WORKDAY = os.environ.get('COLLECT_WORKDAY', '') == 'True'
+
+# Jobs Trackr didn't collect itself are added from Stapply's free daily file (jobs/stapply.py). Left out, a hosted site does this.
+JOB_FILE = 'False' if 'test' in sys.argv else os.environ.get('JOB_FILE', '')
+JOB_FILE_DAYS = int(os.environ.get('JOB_FILE_DAYS') or 30)  # how old a job can be
+JOB_FILE_LIMIT = int(os.environ.get('JOB_FILE_LIMIT') or 500_000)  # jobs from the file, so the database can't fill up
 COLLECT_LIVE = 'collect_jobs' in sys.argv and '--live' in sys.argv
 if COLLECT_LIVE and not os.environ.get('LIVE_DATABASE_URL', '').startswith('postgres'):
     sys.exit('Add LIVE_DATABASE_URL to .env first. In Railway it is DATABASE_PUBLIC_URL, under Postgres > Variables.')

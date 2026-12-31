@@ -7,6 +7,7 @@ import queue
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
+import requests
 from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -14,7 +15,7 @@ from django.db import connection
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from . import boards, company_size, feeds, job_search, resume_match
+from . import boards, company_size, feeds, job_search, resume_match, stapply
 from .apply_links import best_link, platform
 from .companies import tier
 from .places import countries_in
@@ -558,7 +559,7 @@ class Web:
                            'facets': [{'facetParameter': 'family', 'values': [{'id': 'A', 'count': 1500}, {'id': 'B', 'count': 900}]}]})
 
 
-class CollectionTests(TestCase):
+class Collected(TestCase):
     """collect() reads in worker threads, so here each company is read and saved in turn."""
 
     def setUp(self):
@@ -591,6 +592,8 @@ class CollectionTests(TestCase):
     def job(self, source, **kwargs):
         return BoardJob.objects.get(board__source=source, **kwargs)
 
+
+class CollectionTests(Collected):
     def test_reads_every_system(self):
         self.assertEqual(set(Board.objects.values_list('failures', flat=True)), {0})
         job = self.job('greenhouse', title='Data Analyst')
@@ -952,3 +955,115 @@ class CollectionTests(TestCase):
         rows = (boards.Path(boards.__file__).parent / 'boards.txt').read_text().splitlines()
         self.assertTrue(all(r.startswith('#') or (len(r.split()) >= 2 and r.split()[0] in feeds.READERS) for r in rows))
         self.assertTrue(all(len(r.split()[1].split('/')) == 3 for r in rows if r.startswith('workday ')))
+
+
+class DailyFileTests(Collected):
+    """Jobs added from Stapply's daily file, on top of the ones Trackr collected."""
+    BASE = 'https://storage.stapply.ai/jobs/v1/'
+
+    def setUp(self):
+        super().setUp()
+        self.parts = {'tesla': [self.row()]}
+        self.edition = 1
+        self.asked = []
+
+    def row(self, title='Data Analyst, Manufacturing Quality', company='Tesla', number='T1', **more):
+        return {'url': f'https://www.tesla.com/careers/search/job/{number}', 'title': title, 'company': company, 'ats_id': number,
+                'location': 'Fremont, California', 'country_iso': 'US', 'posted_at': ago(2), 'is_stale': False, 'is_remote': None,
+                'description': '<p>Requirements</p><ul><li>SQL and Python</li><li>3 years of experience</li></ul>', **more}
+
+    def update(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        files = {}
+        for part, rows in self.parts.items():
+            out = io.BytesIO()
+            pq.write_table(pa.Table.from_pylist(rows), out)
+            files[f'{self.BASE}{part}/jobs.parquet'] = out.getvalue()
+
+        def get(url, headers=None, **kwargs):
+            r = Mock(status_code=200, headers={'ETag': str(self.edition)})
+            r.__enter__, r.__exit__ = Mock(return_value=r), Mock(return_value=False)
+            if url.endswith('manifest.json'):
+                r.json.return_value = {'generated_at': f'2026-12-3{self.edition}', 'by_ats': {
+                    p: {'parquet': f'{self.BASE}{p}/jobs.parquet', 'parquet_size_bytes': len(files[f'{self.BASE}{p}/jobs.parquet']),
+                        'parquet_sha256': f'{p}{self.edition}'} for p in self.parts}}
+            else:
+                self.asked.append(url)
+                start, end = map(int, headers['Range'][6:].split('-'))
+                r.status_code, r.content = 206, files[url][start:end + 1]
+            return r
+
+        with patch('jobs.stapply.requests.get', get), patch('jobs.stapply.requests.Session', return_value=Mock(get=get)):
+            stapply.update()
+        self.edition += 1
+
+    def file_jobs(self):
+        return sorted(BoardJob.objects.filter(board__source='stapply').values_list('title', flat=True))
+
+    def test_adds_a_missing_company(self):
+        self.update()
+        job = next(j for j in self.search()['jobs'] if j['company'] == 'Tesla')
+        self.assertEqual((job['link'], job['platform'], job['partial']), ('https://www.tesla.com/careers/search/job/T1', 'Company site', True))
+        self.assertIn('SQL', job['needs']['required'] + job['needs']['preferred'])
+        self.assertEqual(job['needs']['years'], 3)
+        self.assertEqual(self.job('stapply').text.description, '')  # the employer's text isn't kept
+        self.assertIn('Tesla', [c['name'] for c in boards.companies('tes')])
+
+    def test_own_jobs_win(self):
+        own = self.job('workday', title='Data Analyst')
+        self.parts = {'workday': [self.row(own.title, 'Another Name Inc', 'x/1', url=own.url, location='Elsewhere, TX'),
+                                  self.row('Data Analyst II', own.board.name, 'x/2', url=own.url + '2')],
+                      'tesla': [self.row(own.title.upper(), own.board.name, location=own.location)]}
+        self.update()
+        self.assertEqual(self.file_jobs(), ['Data Analyst II'])
+
+    def test_leaves_out_closed_old_and_foreign(self):
+        self.parts['tesla'] += [self.row('Stale', number='2', is_stale=True), self.row('Old', number='3', posted_at=ago(90)),
+                                self.row('Abroad', number='4', location='Bogota, CO', country_iso='CO'),
+                                self.row('Berlin', number='5', location='Berlin', country_iso='DE'),
+                                self.row('Undated', number='6', posted_at=None),
+                                self.row('Both', number='7', location='Berlin, Germany | Austin, TX', country_iso='DE')]
+        self.update()
+        self.assertEqual(self.file_jobs(), ['Both', 'Data Analyst, Manufacturing Quality', 'Undated'])
+
+    def test_next_edition(self):
+        self.update()
+        pk = self.job('stapply').pk
+        self.parts['tesla'] = [self.row(location='Austin, Texas'), self.row('Data Analyst, Energy', number='T2', posted_at=None)]
+        self.update()
+        job = self.job('stapply', job_id='T1')
+        self.assertEqual((job.pk, job.location), (pk, 'Austin, Texas'))
+        self.assertEqual(self.job('stapply', job_id='T2').posted, date.today())
+        self.parts['tesla'] = [self.row('Data Analyst, Energy', number='T2', posted_at=None)]
+        self.update()
+        self.assertEqual(self.file_jobs(), ['Data Analyst, Energy'])
+        self.assertEqual(self.job('stapply').posted, date.today())
+
+    def test_undated_jobs_use_the_day_they_were_first_seen(self):
+        self.assertEqual(stapply._first_seen('01a2c653-1833-7835-974d-a498b96583eb'), date(2026, 12, 30))
+        self.assertIsNone(stapply._first_seen('not one'))
+
+    def test_unchanged_part_is_not_read_again(self):
+        self.update()
+        self.edition, self.asked = 1, []
+        self.update()
+        self.assertEqual(self.asked, [])
+
+    def test_own_list_leaves_file_jobs_alone(self):
+        self.update()
+        boards.sync_list()
+        self.assertEqual(len(self.file_jobs()), 1)
+        self.assertFalse(boards._ours().filter(source='stapply').exists())
+
+    def test_limit(self):
+        self.parts['tesla'] += [self.row('Data Analyst B', number='2'), self.row('Data Analyst C', number='3')]
+        with override_settings(JOB_FILE_LIMIT=2):
+            self.update()
+        self.assertEqual(len(self.file_jobs()), 2)
+
+    def test_when_the_file_cannot_be_read(self):
+        self.update()
+        with patch('jobs.stapply.requests.get', side_effect=requests.ConnectionError):
+            stapply.update()
+        self.assertEqual(len(self.file_jobs()), 1)

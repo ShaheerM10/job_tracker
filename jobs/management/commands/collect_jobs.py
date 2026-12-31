@@ -6,7 +6,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import connection
 
-from jobs import boards
+from jobs import boards, stapply
 
 
 class Command(BaseCommand):
@@ -14,6 +14,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('--live', action='store_true', help='Read Workday here and save it to the live site, checking again every hour.')
+        parser.add_argument('--file', action='store_true', help="Only add missing jobs from Stapply's daily file.")
 
     def handle(self, *args, **options):
         handlers = [logging.StreamHandler()]
@@ -26,6 +27,10 @@ class Command(BaseCommand):
         with boards.only_one() as free:
             if not free:
                 self.stdout.write('Jobs are already being collected.')
+                return
+            if options['file']:
+                stapply.update(self.stdout.write)
+                self.stdout.write(f"{boards.progress()['jobs']:,} jobs saved.")
                 return
             try:
                 while True:

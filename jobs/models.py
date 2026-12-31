@@ -142,13 +142,23 @@ class BoardJob(models.Model):
 class BoardJobText(models.Model):
     """A collected job's description. Missing until fetched for systems that list jobs without one."""
     job = models.OneToOneField(BoardJob, on_delete=models.CASCADE, primary_key=True, related_name='text')
-    packed = models.BinaryField()  # compressed, as this is most of the database
+    packed = models.BinaryField()  # compressed, as this is most of the database. Empty for jobs from Stapply's file
     needs = models.JSONField(default=dict)
     skills = models.TextField(blank=True)
 
     @property
     def description(self):
-        return zlib.decompress(self.packed).decode()
+        return zlib.decompress(self.packed).decode() if self.packed else ''
+
+
+class FileRead(models.Model):
+    """Which edition of each part of Stapply's daily file was last read. The one named '' is the file as a whole."""
+    part = models.CharField(max_length=50, unique=True, blank=True)
+    edition = models.CharField(max_length=100, blank=True)
+    read_at = models.DateTimeField()
+
+    def __str__(self):
+        return self.part or 'All parts'
 
 
 class AuthToken(models.Model):

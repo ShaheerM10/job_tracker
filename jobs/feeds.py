@@ -553,6 +553,8 @@ def posting(source, slug, number, url):
             text = info.get('description')
             found = {'posted': _day(info.get('datePosted')), 'pay': str(info.get('compensation') or '')[:120]}
         else:
+            if source == 'stapply' and not allowed(url):
+                raise Unreadable(f"{url} doesn't allow automated reading")
             info = _posting_data(_get(url).text)
             text = info.get('description')
             found = {'posted': _day(info.get('datePosted'))}

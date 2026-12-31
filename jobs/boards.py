@@ -26,7 +26,7 @@ from django.db.models import BooleanField, Case, Count, F, IntegerField, Min, Q,
 from django.db.models.expressions import RawSQL
 from django.utils import timezone as dj_timezone
 
-from . import feeds
+from . import feeds, stapply
 from .companies import tier
 from .models import Board, BoardJob, BoardJobText
 from .places import UNSURE, place_query
@@ -66,7 +66,7 @@ def _rank(name, titles=0):
 def sync_list():
     """Make the saved companies match boards.txt."""
     listed = {(source, slug): (place, name[:200]) for place, (source, slug, name) in enumerate(_listed())}
-    saved = {(b.source, b.slug): b for b in Board.objects.all()}
+    saved = {(b.source, b.slug): b for b in Board.objects.exclude(source=stapply.SOURCE)}
     for key, board in saved.items():
         if key not in listed:
             _forget(list(board.jobs.values_list('pk', flat=True)))
@@ -226,7 +226,7 @@ def load_posting(job):
     """Fetch a description now, for someone who has opened the job.
 
     Returns whether there is one, or None if the job has closed, in which case it is removed."""
-    if hasattr(job, 'text'):
+    if hasattr(job, 'text') and job.text.packed:
         return True
     try:
         _save_posting(job, feeds.posting(job.board.source, job.board.slug, job.job_id, job.url))
@@ -244,9 +244,8 @@ def _ours():
     """The companies this computer reads. See COLLECT_WORKDAY in settings."""
     if settings.COLLECT_LIVE:
         return Board.objects.filter(source='workday')
-    if connection.vendor != 'sqlite' and not settings.COLLECT_WORKDAY:
-        return Board.objects.exclude(source='workday')
-    return Board.objects.all()
+    own = Board.objects.exclude(source=stapply.SOURCE)
+    return own if connection.vendor == 'sqlite' or settings.COLLECT_WORKDAY else own.exclude(source='workday')
 
 
 def _due():
@@ -375,6 +374,8 @@ def collect():
     else:
         sync_list()
     _run(list(_due().order_by('place')))
+    if stapply.due():  # after Trackr's own, as this only adds what is missing
+        stapply.update()
     _fill()
     tried = set()
     while boards := list(_need_full().exclude(pk__in=tried)[:FULL_AT_ONCE]):
@@ -421,7 +422,7 @@ def running():
 
 def collect_in_background():
     """Start collecting if anything is due and it isn't already running."""
-    if settings.COLLECT_JOBS and not running() and (_due().exists() or _need_full().exists() or not Board.objects.exists()):
+    if settings.COLLECT_JOBS and not running() and (_due().exists() or _need_full().exists() or stapply.due() or not Board.objects.exists()):
         subprocess.Popen([sys.executable, str(settings.BASE_DIR / 'manage.py'), 'collect_jobs'], cwd=settings.BASE_DIR,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 
@@ -537,7 +538,10 @@ def _matching(params):
     named = Q()
     for i, options in enumerate(words):
         named &= _contains(options, 'title', 'board__name')
-        jobs = jobs.filter(_contains(options, 'title', 'board__name', *([] if i == role else ['text__skills'])))
+        fits = _contains(options, 'title') | Q(board__in=list(Board.objects.filter(_contains(options, 'name')).values_list('pk', flat=True)))
+        if i != role:
+            fits |= Q(pk__in=BoardJobText.objects.filter(_contains(options, 'skills')).values('pk'))
+        jobs = jobs.filter(fits)
     for w in unwanted:
         jobs = jobs.exclude(title__icontains=w)
     return jobs, named if words else None
@@ -641,9 +645,9 @@ def details(job, today, score=1):
         'id': f'{job.board.source}-{job.pk}', 'title': job.title, 'company': job.board.name, 'location': job.location,
         'website': '', 'logo': '', **sections(text), 'arrangement': job.setting, 'seniority': '', 'employees': 0,
         'needs': saved.needs if saved else {'required': [], 'preferred': [], 'years': None, 'degree': None},
-        'salary_range': job.pay, 'link': job.url, 'platform': feeds.NAMES[job.board.source],
+        'salary_range': job.pay, 'link': job.url, 'platform': feeds.NAMES.get(job.board.source) or stapply.platform(job.board.slug),
         'tier': {0: 3, 1: 2, 2: 1, 3: None, 4: 0}[job.board.rank], 'description': text, 'employment_type': job.employment_type,
         'type_label': KINDS.get(job.employment_type, ''), 'remote': job.setting == 'remote', 'posted': ago,
         'posted_ts': datetime(job.posted.year, job.posted.month, job.posted.day, tzinfo=timezone.utc).timestamp() if job.posted else 0,
-        'score': score, 'partial': saved is None,
+        'score': score, 'partial': not text,
     }
