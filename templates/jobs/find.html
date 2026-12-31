@@ -95,12 +95,13 @@
     return !job.employees ? '' : job.employees < {{ small_below }} ? 'small' : job.employees < {{ large_from }} ? 'mid' : 'large';
   }
 
+  // The v is changed when browsers should forget the logos they have.
   // JSearch's logo first, then the logo lookup used on Applications, then the first letter.
   function logo(job) {
     var name = job.company || '?', sum = 0;
     for (var ch of name) sum += ch.codePointAt(0);
     var box = el('span', 'logo t' + sum % 6);
-    var urls = [job.logo, job.company && '/logo/' + encodeURIComponent(job.company) + '/'].filter(Boolean);
+    var urls = [job.logo, job.company && '/logo/' + encodeURIComponent(job.company) + '/?v=2'].filter(Boolean);
     var img = el('img');
     img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
     function next() {

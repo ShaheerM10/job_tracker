@@ -1586,6 +1586,12 @@ class LogoTests(TestCase):
         self.assertNotIn('https://evil.example/x', [u for u, _ in self.asked])
         self.assertFalse(Logo.objects.exists())
 
+    def test_browsers_ask_again_after_a_change(self):
+        JobApplication.objects.create(user=User.objects.get(), company='R/GA', job_title='T', applied_date=date.today())
+        self.assertContains(self.client.get(reverse('application_list')), '/logo/R/GA/?v=2')
+        self.assertContains(self.client.get(reverse('find_jobs')), "/?v=2'")
+        self.assertEqual(self.client.get('/logo/R/GA/?v=2').status_code, 200)
+
     def test_without_keys(self):
         with override_settings(LOGO_DEV_KEY='', LOGO_DEV_SECRET_KEY=''):
             self.assertEqual(self.logo().status_code, 404)
