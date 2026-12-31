@@ -222,10 +222,14 @@ class ApplyClick(models.Model):
 
 
 class Logo(models.Model):
-    """A company's logo, asked for once. An empty image means Logo.dev has none."""
+    """A company's logo, looked for once. See jobs/logos.py. The image is empty if none was found."""
     company = models.CharField(max_length=200, unique=True)  # in lower case
     image = models.BinaryField()
     kind = models.CharField(max_length=40, blank=True)
+    source = models.CharField(max_length=10, blank=True)  # website, logo.dev
+    site = models.CharField(max_length=253, blank=True)
+    mark = models.CharField(max_length=64, blank=True, db_index=True)  # the picture's fingerprint
+    asked = models.BooleanField(default=False)  # whether Logo.dev has answered
     checked_at = models.DateTimeField()
 
     def __str__(self):

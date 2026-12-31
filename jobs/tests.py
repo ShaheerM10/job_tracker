@@ -15,11 +15,11 @@ from django.db import connection
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from . import boards, company_size, feeds, gmail, job_search, logos, mail, resume_match, stapply, views
+from . import boards, company_size, feeds, gmail, job_search, logos, mail, resume_match, site_icon, stapply, views
 from .apply_links import best_link, platform
 from .companies import tier
 from .places import countries_in
-from .models import AuthToken, Board, BoardJob, JobApplication, Logo, MailConnection, MailEvent, Resume, TailoredResume
+from .models import AuthToken, Board, BoardJob, FileRead, JobApplication, Logo, MailConnection, MailEvent, Resume, TailoredResume
 
 JOB = {
     'job_id': '1', 'job_title': 'React Developer', 'employer_name': 'Acme',
@@ -1525,72 +1525,242 @@ class GmailTests(TestCase):
         self.assertEqual(self.google.asked[-1], ('https://oauth2.googleapis.com/revoke', {'token': 'long-lived'}))
 
 
+def picture(colour=(0, 83, 226, 255), mark=(255, 194, 32, 255), size=180, kind='PNG', box=.3):
+    """A square with a smaller one in the middle, like a logo on its background."""
+    import io
+    from PIL import Image
+    im = Image.new('RGBA', (size, size), colour)
+    im.paste(mark, tuple(int(size * x) for x in (box, box, 1 - box, 1 - box)))
+    out = io.BytesIO()
+    (im if kind == 'PNG' else im.convert('RGB')).save(out, kind)
+    return out.getvalue()
+
+
+CLEAR = (0, 0, 0, 0)
+
+
+class SiteIconTests(TestCase):
+    def setUp(self):
+        self.pages, self.asked = {}, []
+        self.hosts = {}
+        site_icon._robots.clear()
+        for name, value in (('requests.get', self.get), ('socket.getaddrinfo', lambda host, *a, **k: [(0, 0, 0, '', (self.hosts.get(host, '93.184.216.34'), 0))])):
+            patcher = patch(f'jobs.site_icon.{name}', value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def get(self, url, **kwargs):
+        self.asked.append(url)
+        body = self.pages.get(url)
+        r = Mock(status_code=200 if body is not None else 404, is_redirect=isinstance(body, tuple), headers={'Location': body[0]} if isinstance(body, tuple) else {})
+        r.iter_content = lambda n: [body.encode() if isinstance(body, str) else body or b'']
+        r.__enter__, r.__exit__ = Mock(return_value=r), Mock(return_value=False)
+        return r
+
+    def site(self, head='', title='Walmart | Save Money', domain='walmart.com', **files):
+        self.pages[f'https://{domain}/'] = f'<html><head><title>{title}</title>{head}</head></html>'
+        self.pages.update({f'https://{domain}/{name}.png': data for name, data in files.items()})
+
+    def corner(self, image):
+        import io
+        from PIL import Image
+        return Image.open(io.BytesIO(image)).convert('RGB').getpixel((3, 3))
+
+    def near(self, a, b):
+        self.assertTrue(all(abs(x - y) < 12 for x, y in zip(a, b)), (a, b))
+
+    def test_prefers_the_icon_with_its_background(self):
+        self.site('<link rel="icon" sizes="192x192" href="/spark.png"><link rel="apple-touch-icon" href="/touch.png">',
+                  spark=picture(CLEAR), touch=picture())
+        image = site_icon.icon('walmart', 'walmart.com')
+        self.near(self.corner(image), (0, 83, 226))
+
+    def test_backgrounds(self):
+        self.near(self.corner(site_icon.tidy(picture(CLEAR, (200, 0, 0, 255)))), (255, 255, 255))
+        white = picture(CLEAR, (255, 255, 255, 255))
+        self.assertIsNone(site_icon.tidy(white))  # it couldn't be seen
+        self.assertIsNone(site_icon.tidy(white, '#fff'))
+        self.near(self.corner(site_icon.tidy(white, '#0053e2')), (0, 83, 226))
+
+    def test_bad_pictures(self):
+        for data in (picture(size=32), picture((9, 9, 9, 255), (9, 9, 9, 255)), picture(CLEAR, CLEAR), b'<svg></svg>', b'', picture()[:200]):
+            self.assertIsNone(site_icon.tidy(data))
+
+    def test_somebody_elses_website(self):
+        self.site(domain='apex.com', title='Apex Trucks', **{'apple-touch-icon': picture()})
+        self.assertIsNone(site_icon.icon('uline', 'apex.com'))
+        self.assertIsNone(site_icon.icon('apexsystems', 'apex.com', guessed=True))
+        self.assertIsNotNone(site_icon.icon('uline', 'apex.com', sure=True))
+        self.site(domain='uline.com', title='uline.com is for sale', **{'apple-touch-icon': picture()})
+        self.assertIsNone(site_icon.icon('uline', 'uline.com', guessed=True))
+
+    def test_robots(self):
+        self.site(**{'apple-touch-icon': picture()})
+        self.pages['https://walmart.com/robots.txt'] = 'User-agent: *\nDisallow: /'
+        self.assertIsNone(site_icon.icon('walmart', 'walmart.com'))
+        self.assertEqual(self.asked, ['https://walmart.com/robots.txt'])
+
+    def test_only_public_addresses(self):
+        for address in ('10.0.0.5', '127.0.0.1', '169.254.169.254', '::1', 'fd12::1'):
+            self.hosts['inside.example'] = address
+            for page in ('<link rel="apple-touch-icon" href="https://inside.example/x.png">',):
+                self.site(page)
+                self.assertIsNone(site_icon.icon('walmart', 'walmart.com'))
+            self.pages['https://walmart.com/'] = ('http://inside.example/',)
+            self.assertIsNone(site_icon.icon('walmart', 'walmart.com'))
+        self.assertFalse([u for u in self.asked if 'inside' in u])
+        with self.assertRaises(site_icon.Refused):
+            site_icon.fetch('https://walmart.com:5432/', 100)
+        with self.assertRaises(site_icon.Refused):
+            site_icon.fetch('file:///etc/passwd', 100)
+
+
 @override_settings(LOGO_DEV_KEY='pk_1', LOGO_DEV_SECRET_KEY='sk_secret')
 class LogoTests(TestCase):
     def setUp(self):
-        self.client.force_login(User.objects.create_user('a', 'a@example.com', 'pw'))
+        self.user = User.objects.create_user('a', 'a@example.com', 'pw')
+        self.client.force_login(self.user)
         logos.cache.delete(logos.PAUSED)
-        self.status, self.kind, self.asked = 200, 'image/webp', []
+        self.status, self.asked, self.data = 200, [], picture()
         self.url = 'https://img.logo.dev/assets/x?token=t'
-        patcher = patch('jobs.logos.requests.get', self.answer)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.sites, self.icons, self.scraped = {}, {}, []
+
+        def icon(core, site, sure=False, guessed=False):
+            self.scraped.append((site, sure, guessed))
+            return self.icons.get(site)
+        for name, value in (('requests.get', self.answer), ('_from_wikidata', lambda names: {n: self.sites[n] for n in names if n in self.sites}),
+                            ('site_icon.icon', icon), ('GAP', 0), ('AT_ONCE', 1)):
+            patcher = patch(f'jobs.logos.{name}', value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def answer(self, url, params=None, headers=None, **kwargs):
-        self.asked.append((url, params))
         if url == logos.API:
+            self.asked.append(params)
             self.assertEqual(headers, {'Authorization': 'Bearer sk_secret'})
             return Mock(status_code=self.status, json=lambda: {'data': {'url': self.url}})
-        return Mock(status_code=200, content=b'picture', headers={'Content-Type': self.kind})
+        self.assertTrue(url.startswith('https://img.logo.dev/'))
+        return Mock(status_code=200, content=self.data)
+
+    def board(self, name, rank=2, url='https://boards.greenhouse.io/x/1'):
+        board = Board.objects.create(source='greenhouse', slug=name, name=name, rank=rank, job_count=1)
+        BoardJob.objects.create(board=board, job_id='1', title='T', url=url, digest='')
+
+    def sources(self):
+        return dict(Logo.objects.values_list('company', 'source'))
 
     def logo(self, company='Uline'):
         return self.client.get(reverse('company_logo', args=[company]))
 
-    def test_asks_once_and_keeps_it(self):
-        for company in ('Uline', 'ULINE', ' uline '):
-            r = self.logo(company)
-            self.assertEqual((r.status_code, r.content, r['Content-Type']), (200, b'picture', 'image/webp'))
-        self.assertEqual(len(self.asked), 2)  # where it is, then the image
-        self.assertEqual(Logo.objects.get().company, 'uline')
+    def test_the_run(self):
+        JobApplication.objects.create(user=self.user, company='Tarro', job_title='T', applied_date=date.today())
+        self.board('Uline')
+        self.board('Tesla', url='https://www.tesla.com/careers/1')
+        self.sites = {'Uline': 'uline.com'}
+        self.icons = {'uline.com': b'u', 'tesla.com': b't'}
+        logos.run()
+        self.assertEqual(self.sources(), {'uline': 'website', 'tesla': 'website', 'tarro': 'logo.dev'})
+        self.assertEqual(self.asked, [{'name': 'Tarro'}])  # only the missing one
+        self.assertIn(('tesla.com', False, False), self.scraped)
+        self.assertNotIn('greenhouse.io', [s for s, *_ in self.scraped])
+        # The next run only does a company that is new.
+        self.scraped, self.asked = [], []
+        self.board('Micron')
+        self.icons['micron.com'] = b'm'
+        logos.run()
+        self.assertEqual((self.scraped, self.asked), ([('micron.com', False, True)], []))
+        self.assertEqual(self.logo('ULINE').content, b'u')
 
-    def test_a_name_that_is_a_website(self):
-        self.logo('Chess.com')
-        self.assertEqual(self.asked[0][1], {'domain': 'Chess.com'})
-        self.logo('R/GA')
-        self.assertEqual(self.asked[2][1], {'name': 'R/GA'})
-        self.assertIn('/name/r%2Fga?', logos.link('R/GA'))
-
-    def test_company_without_a_logo(self):
-        self.status = 404
-        self.assertEqual([self.logo().status_code, self.logo().status_code], [404, 404])
-        self.assertEqual(len(self.asked), 1)
-        Logo.objects.update(checked_at=datetime.now(timezone.utc) - timedelta(days=100))
-        self.status = 200
-        self.assertEqual(self.logo().status_code, 200)
-
-    def test_out_of_credits_uses_their_links(self):
+    def test_out_of_credits(self):
         self.status = 402
-        for company in ('Uline', 'Tesla'):
-            r = self.logo(company)
-            self.assertEqual(r.status_code, 302)
-            self.assertTrue(r.url.startswith(f'https://img.logo.dev/name/{company.lower()}?token=pk_1&'))
-            self.assertNotIn('sk_secret', r.url)
-        self.assertEqual(len(self.asked), 1)  # not asked again for a while
+        for name in ('Uline', 'Micron'):
+            self.board(name)
+        logos.run()
+        self.assertEqual((len(self.asked), self.sources()), (1, {'uline': '', 'micron': ''}))
+        r = self.logo('Uline')
+        self.assertTrue(r.url.startswith('https://img.logo.dev/name/uline?token=pk_1&'))
+        self.assertNotIn('sk_secret', r.url)
+        logos.cache.delete(logos.PAUSED)  # they renew
+        self.status, self.scraped = 200, []
+        logos.run()
+        self.assertEqual((self.sources(), self.scraped), ({'uline': 'logo.dev', 'micron': 'logo.dev'}, []))
+
+    def test_a_website_builders_icon_is_nobodys_logo(self):
+        self.icons = {'acme.com': b'wix', 'globex.com': b'wix', 'initech.com': b'i'}
+        self.sites = {'Acme': 'acme.com', 'Globex': 'globex.com', 'Initech': 'initech.com'}
+        logos._keep(logos._scrape(['Acme']))
+        logos._keep(logos._scrape(['Globex', 'Initech']))
+        self.assertEqual(self.sources(), {'acme': '', 'globex': '', 'initech': 'website'})
+
+    def test_wikidata_being_down_loses_nobody(self):
+        self.board('Uline')
+        with patch('jobs.logos._from_wikidata', side_effect=requests.ConnectionError):
+            logos.run()
         self.assertFalse(Logo.objects.exists())
 
-    def test_only_keeps_images_from_logo_dev(self):
-        self.kind = 'text/html'
-        self.assertEqual(self.logo().status_code, 302)
-        self.kind, self.url = 'image/webp', 'https://evil.example/x'
-        self.assertEqual(self.logo().status_code, 302)
-        self.assertNotIn('https://evil.example/x', [u for u, _ in self.asked])
+    def test_one_run_at_a_time(self):
+        self.assertTrue(logos._claim())
+        self.assertFalse(logos._claim())
+        FileRead.objects.update(read_at=datetime.now(timezone.utc) - timedelta(minutes=10))  # stopped by a new version
+        self.assertTrue(logos._claim())
+        with override_settings(STORE_LOGOS=True), patch('jobs.logos.subprocess.Popen') as start:
+            logos.run_in_background()
+            start.assert_not_called()
+            FileRead.objects.update(read_at=datetime.now(timezone.utc) - timedelta(minutes=10))
+            logos.run_in_background()
+            start.assert_called_once()
+
+    def test_wrong_logo_is_replaced(self):
+        from django.core.management import call_command
+        Logo.objects.create(company='walmart', image=b'bad', kind='image/webp', source='website', checked_at=datetime.now(timezone.utc))
+        call_command('store_logos', wrong=['Walmart'], stdout=Mock())
+        self.assertEqual(self.sources(), {'walmart': 'logo.dev'})
+
+    def test_company_nobody_has_a_logo_for(self):
+        self.status = 404
+        logos._one('Uline')
+        logos._one('Uline')
+        self.assertEqual((self.logo().status_code, Logo.objects.get().asked), (404, True))
+
+    def test_names_that_need_care(self):
+        logos._one('Chess.com')
+        self.assertEqual((self.scraped[0], self.asked[0]), (('chess.com', True, False), {'domain': 'Chess.com'}))
+        self.assertIn('/name/r%2Fga?', logos.link('R/GA'))
+        self.assertEqual(logos._main('careers.walmart.com'), 'walmart.com')
+        self.assertEqual(logos._main('jobs.tesco.co.uk'), 'tesco.co.uk')
+        self.assertTrue(logos._someone_elses('careers.google.com', 'Uline'))
+        self.assertFalse(logos._someone_elses('careers.google.com', 'Google LLC'))
+
+    def test_only_keeps_pictures_from_logo_dev(self):
+        self.data = b'<html>'
+        self.assertIsNone(logos._try('Uline'))
+        self.data, self.url = picture(), 'https://evil.example/x'
+        self.assertIsNone(logos._try('Uline'))
         self.assertFalse(Logo.objects.exists())
 
     def test_browsers_ask_again_after_a_change(self):
-        JobApplication.objects.create(user=User.objects.get(), company='R/GA', job_title='T', applied_date=date.today())
-        self.assertContains(self.client.get(reverse('application_list')), '/logo/R/GA/?v=2')
-        self.assertContains(self.client.get(reverse('find_jobs')), "/?v=2'")
-        self.assertEqual(self.client.get('/logo/R/GA/?v=2').status_code, 200)
+        JobApplication.objects.create(user=self.user, company='R/GA', job_title='T', applied_date=date.today())
+        self.assertContains(self.client.get(reverse('application_list')), '/logo/R/GA/?v=3')
+        self.assertContains(self.client.get(reverse('find_jobs')), "/?v=3'")
+
+    def test_the_page_does_not_wait(self):
+        import threading
+        import time
+        go, done = threading.Event(), []
+
+        def slow(company):
+            go.wait(5)
+            done.append(company)
+        with override_settings(STORE_LOGOS=True), patch('jobs.logos._one', slow):
+            for company in ('Uline', 'Tesla', 'Walmart', 'uline'):
+                self.assertEqual(self.logo(company).status_code, 302)
+            self.assertEqual(done, [])
+            go.set()
+            for _ in range(100):
+                if len(done) == 3 and not logos._waiting:
+                    break
+                time.sleep(.05)
+        self.assertEqual(done, ['Uline', 'Tesla', 'Walmart'])
 
     def test_without_keys(self):
         with override_settings(LOGO_DEV_KEY='', LOGO_DEV_SECRET_KEY=''):

@@ -80,3 +80,9 @@ job title and date, not the email.
 It uses the same Google project as signing in (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`), or its own (`GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`).
 In Google Cloud, turn on the Gmail API, add `https://<your site>/email/connected/` as an authorized redirect URI and publish the app, as a
 connection made while it is in Testing ends after 7 days. Until Google verifies the app, people see a warning and at most 100 can connect.
+
+## Company logos
+
+Each company's logo is found once and kept in the `jobs_logo` table: from its own website (`jobs/site_icon.py`), or from Logo.dev where that
+gives none or a bad one, for as long as the credits last. A hosted site does this by itself when somebody visits, and only for companies it
+hasn't seen. `python manage.py store_logos` does it by hand, and `store_logos --wrong "Walmart"` replaces a wrong one with Logo.dev's.

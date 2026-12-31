@@ -101,7 +101,7 @@
     var name = job.company || '?', sum = 0;
     for (var ch of name) sum += ch.codePointAt(0);
     var box = el('span', 'logo t' + sum % 6);
-    var urls = [job.logo, job.company && '/logo/' + encodeURIComponent(job.company) + '/?v=2'].filter(Boolean);
+    var urls = [job.logo, job.company && '/logo/' + encodeURIComponent(job.company) + '/?v=3'].filter(Boolean);
     var img = el('img');
     img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
     function next() {

@@ -193,6 +193,7 @@ def dashboard(request):
 @login_required
 def application_list(request):
     gmail.read_in_background(request.user)
+    logos.run_in_background()
     mine = JobApplication.objects.filter(user=request.user)
     counts = dict(mine.order_by().values_list('status').annotate(n=Count('pk')))
     apps, status, search = mine, request.GET.get('status', ''), request.GET.get('search', '').strip()
@@ -219,6 +220,7 @@ def application_list(request):
 def find_jobs(request):
     boards.collect_in_background()
     gmail.read_in_background(request.user)
+    logos.run_in_background()
     links = _tracked(request.user).exclude(job_link=None).exclude(job_link='')
     return render(request, 'jobs/find.html', {
         'countries': job_search.COUNTRIES,
@@ -710,7 +712,7 @@ def serve_resume(request, pk):
 
 @login_required
 def company_logo(request, company):
-    """A company's logo from the database, or from Logo.dev if it isn't stored yet. See jobs/logos.py."""
+    """A company's logo from the database, or from Logo.dev if none is stored. See jobs/logos.py."""
     logo = logos.stored(company)
     if logo and logo.image:
         response = HttpResponse(bytes(logo.image), content_type=logo.kind)
@@ -719,7 +721,8 @@ def company_logo(request, company):
         return response
     link = '' if logo else logos.link(company)
     response = HttpResponseRedirect(link) if link else HttpResponse(status=404)
-    response['Cache-Control'] = 'private, max-age=3600'
+    # Without an answer yet, a letter is shown, so ask again next time.
+    response['Cache-Control'] = 'private, max-age=3600' if link or logo else 'no-store'
     return response
 
 

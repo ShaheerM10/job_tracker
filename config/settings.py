@@ -99,6 +99,10 @@ if DATABASES['default']['ENGINE'].endswith('sqlite3'):
         'init_command': 'PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-64000;',
     }
 
+# Finds every company's logo in the background (jobs/logos.py). Left out, a hosted site does this.
+STORE_LOGOS = 'test' not in sys.argv and not COLLECT_LIVE and (
+    os.environ.get('STORE_LOGOS', '') == 'True' or 'STORE_LOGOS' not in os.environ and not DATABASES['default']['ENGINE'].endswith('sqlite3'))
+
 LANGUAGE_CODE = 'en-us'
 TIME_ZONE = 'UTC'
 USE_I18N = True
