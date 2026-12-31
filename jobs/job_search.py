@@ -313,6 +313,15 @@ def search(params, user_id, today, resume=None):
                 raise
             notice = str(e)
         wider['jobs'] = [j for j in wider['jobs'] if not boards.have(j['title'], j['company'])]
+        if missing and params.get('keywords', '').strip() and len(wider['jobs']) < ENOUGH_JOBS:
+            # Few matches, so offer the company's other jobs too, marked as only related.
+            try:
+                more = _wider({**params, 'keywords': '', 'cursor': LINKEDIN_CURSOR}, user_id, today)['jobs']
+            except JobSearchError:
+                more = []
+            seen = {(j['title'].lower(), j['location'].lower()) for j in wider['jobs']}
+            wider['jobs'] += [{**j, 'score': 0, 'related': True} for j in more if (j['title'].lower(), j['location'].lower()) not in seen]
     after = offset + boards.PAGE
     return {**wider, 'jobs': jobs + wider['jobs'], 'total': total, 'notice': notice, 'companies': at,
+            'elsewhere': missing[0] if missing else '',
             'cursor': f"{OWN_CURSOR}{after}:{wider['cursor']}" if after < total else wider['cursor']}

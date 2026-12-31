@@ -53,6 +53,8 @@ Find jobs collects openings from the company job pages listed in `jobs/boards.tx
 
 - `JOB_COMPANIES=5000` collects only the first 5,000 companies. Left out, it is all of them on SQLite and 300 on a hosted database.
 - `COLLECT_JOBS=False` turns it off.
+- A hosted site skips Workday, which turns away hosted servers. To add those jobs, put the site's public database address in `.env`
+  as `LIVE_DATABASE_URL` on a home computer and run `python manage.py collect_jobs --live` there.
 
 The company list was built from [SimplifyJobs](https://github.com/SimplifyJobs), [storesignalhq/ats-job-boards](https://github.com/storesignalhq/ats-job-boards)
 (CC BY 4.0), [7bshiup/ats-career-boards](https://github.com/7bshiup/ats-career-boards) (CC BY 4.0),

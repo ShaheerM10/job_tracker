@@ -4,5 +4,6 @@ media/
 __pycache__/
 venv/
 .env
+.env.*
 staticfiles/
 *.log

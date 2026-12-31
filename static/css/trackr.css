@@ -227,3 +227,4 @@ a.deal:hover { transform: translateY(-2px); box-shadow: var(--lift); } .deal[dra
 .co-list { display: grid; gap: 2px; max-height: 300px; overflow-y: auto; margin: 0 -8px; }
 .co-list .check { padding: 8px; border-radius: 7px; } .co-list .check:hover { background: var(--soft); } .co-list .check span { flex: 1; min-width: 0; overflow-wrap: anywhere; } .co-list small { color: var(--ink-2); } .co-list > p { padding: 0 8px; }
 #coLabel { max-width: 220px; overflow: hidden; text-overflow: ellipsis; display: block; line-height: 44px; }
+.list-note { padding: 14px 18px; background: var(--soft); color: var(--ink-2); font-size: .9375rem; } .list-note a { font-weight: 600; }

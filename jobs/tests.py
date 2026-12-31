@@ -662,6 +662,7 @@ class CollectionTests(TestCase):
         self.web.workday = site([2] * 30)
         self.assertEqual(feeds.workday('acme/wd5/Jobs', set())[2], True)  # all of it, so closed jobs can be removed
 
+    @override_settings(COLLECT_WORKDAY=True)
     def test_quick_read_never_removes_and_full_read_does(self):
         board = Board.objects.get(source='workday')
         self.assertIsNotNone(board.full_check)
@@ -675,6 +676,7 @@ class CollectionTests(TestCase):
         self.assertEqual(board.job_count, 1)
         self.assertFalse(boards._need_full().exists())
 
+    @override_settings(COLLECT_WORKDAY=True)
     def test_newest_everywhere_before_older_jobs(self):
         runs = []
         Board.objects.update(next_check=None, full_check=None)
@@ -845,6 +847,39 @@ class CollectionTests(TestCase):
         self.assertEqual([j['company'] for j in r['jobs']], ['Tesla Motors, Inc.'])
         self.assertIn('at Tesla', get.call_args_list[0].kwargs['params']['query'])
         self.assertIn('choose a company', self.client.get(reverse('find_jobs_search'), {'keywords': ''}).json()['error'])
+
+    def test_related_jobs_when_few_match(self):
+        def answer(url, params=None, **kwargs):
+            related = params['query'].startswith('jobs at Tesla')
+            return reply([{**JOB, 'job_id': 'r' if related else 'x', 'job_title': 'Demand Planner' if related else 'Data Engineer', 'employer_name': 'Tesla'}])
+        with override_settings(JSEARCH_API_KEY='k'), patch('jobs.job_search.requests.get', side_effect=answer):
+            r = self.client.get(reverse('find_jobs_search'), {'keywords': 'data', 'date': 'all', 'companies': 'Tesla'}).json()
+        self.assertEqual([(j['title'], j.get('related', False)) for j in r['jobs']], [('Data Engineer', False), ('Demand Planner', True)])
+        self.assertEqual((r['elsewhere'], self.search(companies='Stripe')['elsewhere']), ('Tesla', ''))
+
+    def test_who_reads_workday(self):
+        Board.objects.update(next_check=None)
+        sources = lambda: {b.source for b in boards._due()}
+        with patch('jobs.boards.connection', Mock(vendor='postgresql')):
+            self.assertNotIn('workday', sources())
+            self.assertEqual(boards.progress()['total'], len(LIST) - 1)
+            with override_settings(COLLECT_WORKDAY=True):
+                self.assertIn('workday', sources())
+        with override_settings(COLLECT_LIVE=True):
+            self.assertEqual(sources(), {'workday'})
+            # The live site keeps its own list, so nothing is added or removed from here.
+            with patch('jobs.boards.sync_list') as sync, patch('jobs.boards._run') as run, patch('jobs.boards._fill'):
+                boards.collect()
+            sync.assert_not_called()
+            self.assertEqual([b.source for b in run.call_args_list[0].args[0]], ['workday'])
+
+    def test_save_is_retried_when_the_connection_drops(self):
+        board = Board.objects.get(source='lever')
+        saves = Mock(side_effect=[boards.OperationalError('gone'), None])
+        with patch('jobs.boards._read_all', side_effect=lambda rows, results, full: (results.put((rows[0], ('', [], True))), results.put(None))), \
+                patch('jobs.boards._save', saves), patch('jobs.boards.connection') as connection:
+            boards._run([board])
+        self.assertEqual((saves.call_count, connection.close.call_count), (2, 1))
 
     def test_company_suggestions(self):
         Board.objects.create(source='lever', slug='stripe2', name='stripe', job_count=5)

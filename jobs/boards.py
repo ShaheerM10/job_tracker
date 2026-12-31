@@ -21,7 +21,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from django.conf import settings
-from django.db import connection, transaction
+from django.db import InterfaceError, OperationalError, connection, transaction
 from django.db.models import BooleanField, Case, Count, F, IntegerField, Min, Q, Sum, Value, When
 from django.db.models.expressions import RawSQL
 from django.utils import timezone as dj_timezone
@@ -240,8 +240,17 @@ def load_posting(job):
 
 
 # ── Collecting ───────────────────────────────────────────────
+def _ours():
+    """The companies this computer reads. See COLLECT_WORKDAY in settings."""
+    if settings.COLLECT_LIVE:
+        return Board.objects.filter(source='workday')
+    if connection.vendor != 'sqlite' and not settings.COLLECT_WORKDAY:
+        return Board.objects.exclude(source='workday')
+    return Board.objects.all()
+
+
 def _due():
-    return Board.objects.filter(Q(next_check=None) | Q(next_check__lte=dj_timezone.now()))
+    return _ours().filter(Q(next_check=None) | Q(next_check__lte=dj_timezone.now()))
 
 
 REST_AFTER = 10  # failures in a row
@@ -344,20 +353,27 @@ def _run(boards, full=False):
                 log.info('%s/%s: %s', board.source, board.slug, outcome)
                 _save_failure(board, isinstance(outcome, feeds.Gone))
             else:
-                _save(board, *outcome, full=full)
+                try:
+                    _save(board, *outcome, full=full)
+                except (OperationalError, InterfaceError):  # the connection dropped, so try once more on a new one
+                    connection.close()
+                    _save(board, *outcome, full=full)
         except Exception:
             log.exception('Could not save %s/%s', board.source, board.slug)
 
 
 def _need_full():
     """Workday sites whose every page is due a read. Ones that are failing wait for their next check."""
-    return Board.objects.filter(source='workday', failures=0).exclude(checked_at=None).filter(
+    return _ours().filter(source='workday', failures=0).exclude(checked_at=None).filter(
         Q(full_check=None) | Q(full_check__lt=dj_timezone.now() - FULL_EVERY)).order_by('place')
 
 
 def collect():
     """Get the newest jobs from every company that is due, then fill in the older ones a few companies at a time."""
-    sync_list()
+    if settings.COLLECT_LIVE:  # the site keeps the list itself, and may have failed to read these
+        _ours().filter(failures__gt=0).update(next_check=None)
+    else:
+        sync_list()
     _run(list(_due().order_by('place')))
     _fill()
     tried = set()
@@ -369,8 +385,10 @@ def collect():
 
 def _fill():
     """Fetch missing descriptions for the newest jobs at well-known companies, so they can be matched to a resume."""
-    jobs = BoardJob.objects.select_related('board').filter(text=None, board__rank__lte=1, board__source__in=feeds.NO_DESCRIPTION,
-                                                           posted__gte=date.today() - timedelta(days=30)).order_by('-posted')
+    live = settings.COLLECT_LIVE  # the site can't fetch these itself when a job is opened, so go further
+    jobs = BoardJob.objects.select_related('board').filter(
+        text=None, board__in=_ours().filter(source__in=feeds.NO_DESCRIPTION, rank__lte=3 if live else 1),
+        posted__gte=date.today() - timedelta(days=14 if live else 30)).order_by(*(['board__rank'] if live else []), '-posted')
     bad = 0
     for job in list(jobs[:FILL_PER_RUN]):
         bad = bad + 1 if load_posting(job) is False else 0
@@ -381,7 +399,7 @@ def _fill():
 
 def _lock_file():
     place = hashlib.md5(str(settings.BASE_DIR).encode(), usedforsecurity=False).hexdigest()[:12]
-    return Path(tempfile.gettempdir()) / f'trackr-collect-{place}.lock'
+    return Path(tempfile.gettempdir()) / f"trackr-collect-{place}{'-live' if settings.COLLECT_LIVE else ''}.lock"
 
 
 @contextmanager
@@ -409,9 +427,9 @@ def collect_in_background():
 
 
 def progress():
-    totals = Board.objects.aggregate(done=Count('checked_at'), total=Count('pk'), jobs=Sum('job_count'), due=Count(
+    totals = _ours().aggregate(done=Count('checked_at'), total=Count('pk'), due=Count(
         'pk', filter=Q(next_check=None) | Q(next_check__lte=dj_timezone.now())))
-    return {**totals, 'jobs': totals['jobs'] or 0, 'running': running()}
+    return {**totals, 'jobs': Board.objects.aggregate(n=Sum('job_count'))['n'] or 0, 'running': running()}
 
 
 # ── Searching ────────────────────────────────────────────────

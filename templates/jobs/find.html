@@ -60,7 +60,7 @@
   var form = $('findForm');
   var tracked = new Set(JSON.parse($('tracked-links').textContent));
   var USER = '{{ user.pk }}';
-  var FILTERS = 'find-filters-' + USER, RESULTS = 'find-results-v8-' + USER, VIEW = 'find-view-v2-' + USER;
+  var FILTERS = 'find-filters-' + USER, RESULTS = 'find-results-v9-' + USER, VIEW = 'find-view-v2-' + USER;
   // What is on screen: the filters that were run, the jobs, and the next-page cursor.
   var state = { params: null, jobs: [], cursor: '', outside: 0, boards: [], total: 0, own: 0, companies: [] };
   var resume = null, csrf = document.querySelector('[name=csrfmiddlewaretoken]').value;
@@ -336,6 +336,18 @@
     return !names.length ? 'other job boards' : names.slice(0, 2).join(rest > 0 ? ', ' : ' and ') + (rest > 0 ? ' and ' + rest + (rest === 1 ? ' other site' : ' other sites') : '');
   }
 
+  // Trackr doesn't collect this company, so point to the same search on LinkedIn.
+  function onLinkedIn() {
+    var p = state.params, days = { today: 1, '3days': 3, week: 7, '14days': 14, month: 30 }[p.date], q = new URLSearchParams();
+    q.set('keywords', [p.keywords, state.elsewhere].filter(Boolean).join(' '));
+    q.set('location', p.location || $('f-country').selectedOptions[0].textContent);
+    if (days) q.set('f_TPR', 'r' + days * 86400);
+    var box = el('p', 'list-note'), a = el('a', '', 'Search ' + state.elsewhere + ' on LinkedIn');
+    a.href = 'https://www.linkedin.com/jobs/search/?' + q; a.target = '_blank'; a.rel = 'noopener noreferrer';
+    box.append("We don't collect " + state.elsewhere + "'s jobs ourselves, so some may be missing. ", a);
+    return box;
+  }
+
   function render() {
     var by = {
       match: function(j) { var m = score(j); return m && m.overall !== null ? m.overall : -1; },
@@ -346,7 +358,7 @@
     };
     var first = by[view.sort] || by.company;
     if (view.sort === 'match' && !resume) first = by.company;
-    var all = state.jobs.slice().sort(function(a, b) { return first(b) - first(a) || by.match(b) - by.match(a) || b.score - a.score || by.new(b) - by.new(a); });
+    var all = state.jobs.slice().sort(function(a, b) { return !!a.related - !!b.related || first(b) - first(a) || by.match(b) - by.match(a) || b.score - a.score || by.new(b) - by.new(a); });
     // Update the checkboxes in place so keyboard focus isn't lost.
     if (!$('sizePills').children.length) {
       SIZES.forEach(function(s) {
@@ -370,7 +382,10 @@
     var sorted = all.filter(function(j) { return view.sizes.includes(sizeOf(j)); });
     var offSize = all.filter(function(j) { return !view.sizes.includes(sizeOf(j)); }).length;
     var shown = sorted;
-    $('jobList').replaceChildren.apply($('jobList'), shown.map(card));
+    var cards = shown.map(card), related = shown.findIndex(function(j) { return j.related; });
+    if (related >= 0) cards.splice(related, 0, el('p', 'list-note', (related ? 'More' : 'No exact matches. Other') + ' jobs at ' + state.elsewhere));
+    if (state.elsewhere) cards.push(onLinkedIn());
+    $('jobList').replaceChildren.apply($('jobList'), cards);
     $('start').hidden = !!state.params;
     $('frame').hidden = !state.params;
     $('frame').classList.toggle('frame-none', !shown.length);
@@ -538,7 +553,7 @@
       data.jobs.forEach(function(j) { if (!ids.has(j.id)) { ids.add(j.id); jobs.push(j); } });
       state = { params: params, jobs: jobs, cursor: data.cursor,
                 outside: (cursor ? state.outside : 0) + data.outside_dates, boards: (cursor ? state.boards : []).concat(data.other_boards),
-                companies: data.companies || state.companies,
+                companies: data.companies || state.companies, elsewhere: cursor ? state.elsewhere : data.elsewhere,
                 // How many matches are in Trackr's own collection, and how many of them are loaded.
                 total: data.total === null ? state.total : data.total, notice: data.notice,
                 own: (cursor ? state.own : 0) + (data.total === null ? 0 : Math.min(50, data.total - (cursor ? state.own : 0))), open: cursor ? state.open : null, picked: !!cursor && state.picked };

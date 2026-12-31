@@ -69,8 +69,15 @@ RAPIDAPI_KEY = os.environ.get('RAPIDAPI_KEY', '')
 COLLECT_JOBS = os.environ.get('COLLECT_JOBS', 'True') == 'True' and 'test' not in sys.argv
 JOB_COMPANIES = int(os.environ.get('JOB_COMPANIES') or 0)
 
+# Workday turns away hosted servers, so a hosted site leaves it out unless COLLECT_WORKDAY=True. Instead,
+# `manage.py collect_jobs --live` on a home computer saves Workday jobs into the site's database (LIVE_DATABASE_URL in .env).
+COLLECT_WORKDAY = os.environ.get('COLLECT_WORKDAY', '') == 'True'
+COLLECT_LIVE = 'collect_jobs' in sys.argv and '--live' in sys.argv
+if COLLECT_LIVE and not os.environ.get('LIVE_DATABASE_URL', '').startswith('postgres'):
+    sys.exit('Add LIVE_DATABASE_URL to .env first. In Railway it is DATABASE_PUBLIC_URL, under Postgres > Variables.')
+
 DATABASES = {
-    'default': dj_database_url.config(
+    'default': dj_database_url.parse(os.environ['LIVE_DATABASE_URL']) if COLLECT_LIVE else dj_database_url.config(
         default=os.environ.get('DATABASE_URL'),
         conn_max_age=600
     )
