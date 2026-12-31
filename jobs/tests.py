@@ -15,11 +15,11 @@ from django.db import connection
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from . import boards, company_size, feeds, gmail, job_search, mail, resume_match, stapply, views
+from . import boards, company_size, feeds, gmail, job_search, logos, mail, resume_match, stapply, views
 from .apply_links import best_link, platform
 from .companies import tier
 from .places import countries_in
-from .models import AuthToken, Board, BoardJob, JobApplication, MailConnection, MailEvent, Resume, TailoredResume
+from .models import AuthToken, Board, BoardJob, JobApplication, Logo, MailConnection, MailEvent, Resume, TailoredResume
 
 JOB = {
     'job_id': '1', 'job_title': 'React Developer', 'employer_name': 'Acme',
@@ -1523,3 +1523,73 @@ class GmailTests(TestCase):
         self.client.post(reverse('email_tracking'), {'action': 'disconnect'})
         self.assertFalse(MailConnection.objects.exists())
         self.assertEqual(self.google.asked[-1], ('https://oauth2.googleapis.com/revoke', {'token': 'long-lived'}))
+
+
+@override_settings(LOGO_DEV_KEY='pk_1', LOGO_DEV_SECRET_KEY='sk_secret')
+class LogoTests(TestCase):
+    def setUp(self):
+        self.client.force_login(User.objects.create_user('a', 'a@example.com', 'pw'))
+        logos.cache.delete(logos.PAUSED)
+        self.status, self.kind, self.asked = 200, 'image/webp', []
+        self.url = 'https://img.logo.dev/assets/x?token=t'
+        patcher = patch('jobs.logos.requests.get', self.answer)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def answer(self, url, params=None, headers=None, **kwargs):
+        self.asked.append((url, params))
+        if url == logos.API:
+            self.assertEqual(headers, {'Authorization': 'Bearer sk_secret'})
+            return Mock(status_code=self.status, json=lambda: {'data': {'url': self.url}})
+        return Mock(status_code=200, content=b'picture', headers={'Content-Type': self.kind})
+
+    def logo(self, company='Uline'):
+        return self.client.get(reverse('company_logo', args=[company]))
+
+    def test_asks_once_and_keeps_it(self):
+        for company in ('Uline', 'ULINE', ' uline '):
+            r = self.logo(company)
+            self.assertEqual((r.status_code, r.content, r['Content-Type']), (200, b'picture', 'image/webp'))
+        self.assertEqual(len(self.asked), 2)  # where it is, then the image
+        self.assertEqual(Logo.objects.get().company, 'uline')
+
+    def test_a_name_that_is_a_website(self):
+        self.logo('Chess.com')
+        self.assertEqual(self.asked[0][1], {'domain': 'Chess.com'})
+        self.logo('R/GA')
+        self.assertEqual(self.asked[2][1], {'name': 'R/GA'})
+        self.assertIn('/name/r%2Fga?', logos.link('R/GA'))
+
+    def test_company_without_a_logo(self):
+        self.status = 404
+        self.assertEqual([self.logo().status_code, self.logo().status_code], [404, 404])
+        self.assertEqual(len(self.asked), 1)
+        Logo.objects.update(checked_at=datetime.now(timezone.utc) - timedelta(days=100))
+        self.status = 200
+        self.assertEqual(self.logo().status_code, 200)
+
+    def test_out_of_credits_uses_their_links(self):
+        self.status = 402
+        for company in ('Uline', 'Tesla'):
+            r = self.logo(company)
+            self.assertEqual(r.status_code, 302)
+            self.assertTrue(r.url.startswith(f'https://img.logo.dev/name/{company.lower()}?token=pk_1&'))
+            self.assertNotIn('sk_secret', r.url)
+        self.assertEqual(len(self.asked), 1)  # not asked again for a while
+        self.assertFalse(Logo.objects.exists())
+
+    def test_only_keeps_images_from_logo_dev(self):
+        self.kind = 'text/html'
+        self.assertEqual(self.logo().status_code, 302)
+        self.kind, self.url = 'image/webp', 'https://evil.example/x'
+        self.assertEqual(self.logo().status_code, 302)
+        self.assertNotIn('https://evil.example/x', [u for u, _ in self.asked])
+        self.assertFalse(Logo.objects.exists())
+
+    def test_without_keys(self):
+        with override_settings(LOGO_DEV_KEY='', LOGO_DEV_SECRET_KEY=''):
+            self.assertEqual(self.logo().status_code, 404)
+            self.client.logout()
+            self.assertNotContains(self.client.get(reverse('landing')), 'Logo.dev')
+        self.assertEqual(self.asked, [])
+        self.assertContains(self.client.get(reverse('landing')), 'Logos provided by Logo.dev')

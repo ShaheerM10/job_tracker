@@ -221,6 +221,17 @@ class ApplyClick(models.Model):
         return f"{self.job_title} at {self.company}"
 
 
+class Logo(models.Model):
+    """A company's logo, asked for once. An empty image means Logo.dev has none."""
+    company = models.CharField(max_length=200, unique=True)  # in lower case
+    image = models.BinaryField()
+    kind = models.CharField(max_length=40, blank=True)
+    checked_at = models.DateTimeField()
+
+    def __str__(self):
+        return self.company
+
+
 class AuthToken(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='auth_tokens')
     token = models.CharField(max_length=64, unique=True)

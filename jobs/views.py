@@ -9,7 +9,7 @@ from django.db.models import Count, Q
 from django.db.models.functions import Lower, TruncMonth
 from django.conf import settings
 from django.utils import timezone
-from django.http import FileResponse, Http404, JsonResponse
+from django.http import FileResponse, Http404, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.urls import reverse
 from datetime import timedelta
 import hashlib
@@ -17,7 +17,7 @@ import os
 import json
 from .models import ApplyClick, BoardJob, JobApplication, MailConnection, MailEvent, Resume, TailoredResume
 from .forms import JobApplicationForm
-from . import ats_check, boards, company_size, feeds, gmail, job_search, mail, resume_match
+from . import ats_check, boards, company_size, feeds, gmail, job_search, logos, mail, resume_match
 from .apply_links import clean_link
 from django.views.decorators.http import require_POST
 from zoneinfo import ZoneInfo
@@ -27,7 +27,7 @@ import django.utils.timezone as dj_tz
 def landing(request):
     if request.user.is_authenticated:
         return redirect('dashboard')
-    return render(request, 'jobs/landing.html')
+    return render(request, 'jobs/landing.html', {'logo_credit': bool(settings.LOGO_DEV_KEY or settings.LOGO_DEV_SECRET_KEY)})
 
 
 @login_required
@@ -710,24 +710,16 @@ def serve_resume(request, pk):
 
 @login_required
 def company_logo(request, company):
-    """Company logos from the apistemic API, remembered so long lists stay quick."""
-    from django.http import HttpResponse
-    import re
-    import requests as req
-    # Clean company name to domain guess
-    domain = re.sub(r'[^a-z0-9]', '', company.lower()) + '.com'
-    key = 'logo:' + domain
-    logo = cache.get(key)
-    if logo is None:
-        try:
-            r = req.get(f"https://logos-api.apistemic.com/domain:{domain}",
-                        headers={"User-Agent": "Trackr (trackr@example.com)"}, timeout=3)
-            logo = (r.content, r.headers.get('Content-Type', 'image/png')) if r.status_code == 200 else ()
-        except req.RequestException:
-            logo = ()
-        cache.set(key, logo, 60 * 60 * 24)
-    response = HttpResponse(logo[0], content_type=logo[1]) if logo else HttpResponse(status=404)
-    response['Cache-Control'] = 'private, max-age=86400'
+    """A company's logo from the database, or from Logo.dev if it isn't stored yet. See jobs/logos.py."""
+    logo = logos.stored(company)
+    if logo and logo.image:
+        response = HttpResponse(bytes(logo.image), content_type=logo.kind)
+        response['Cache-Control'] = 'private, max-age=2592000'
+        response['X-Content-Type-Options'] = 'nosniff'
+        return response
+    link = '' if logo else logos.link(company)
+    response = HttpResponseRedirect(link) if link else HttpResponse(status=404)
+    response['Cache-Control'] = 'private, max-age=3600'
     return response
 
 

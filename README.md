@@ -12,6 +12,8 @@ GOOGLE_CLIENT_SECRET=your-google-oauth-client-secret
 SECRET_KEY=your-django-secret-key
 DATABASE_URL=sqlite:///db.sqlite3
 JSEARCH_API_KEY=your-jsearch-key   # for Find Jobs, from app.openwebninja.com
+LOGO_DEV_KEY=pk_your-key           # for company logos, from logo.dev
+LOGO_DEV_SECRET_KEY=sk_your-key    # keeps copies of them; the free plan has enough for about 250 companies a month
 GROQ_API_KEY=your-groq-key         # for Autofill and AI resume checks, from console.groq.com
 
 # 3. Run migrations

@@ -62,6 +62,9 @@ WSGI_APPLICATION = 'config.wsgi.application'
 
 
 # Job search (Find Jobs page): set one of these
+# Company logos, from logo.dev. The first (pk_…) shows them, and the second (sk_…) keeps copies in the database.
+LOGO_DEV_KEY = os.environ.get('LOGO_DEV_KEY', '')
+LOGO_DEV_SECRET_KEY = os.environ.get('LOGO_DEV_SECRET_KEY', '')
 JSEARCH_API_KEY = os.environ.get('JSEARCH_API_KEY', '')  # from app.openwebninja.com
 RAPIDAPI_KEY = os.environ.get('RAPIDAPI_KEY', '')
 # Trackr's own job collection. JOB_COMPANIES=5000 keeps only the first 5,000 companies in jobs/boards.txt.
