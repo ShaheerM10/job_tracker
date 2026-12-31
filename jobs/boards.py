@@ -454,6 +454,34 @@ def _words(keywords):
     return out[:8]
 
 
+# Titles for the same kind of work: an Analytics Engineer is a data engineer.
+FIELDS = [{'data', 'analytics', 'bi', 'etl', 'database', 'databases', 'big data', 'business intelligence'},
+          {'software', 'backend', 'back-end', 'back end', 'frontend', 'front-end', 'front end', 'fullstack', 'full-stack', 'full stack'},
+          {'ml', 'ai', 'machine learning', 'artificial intelligence', 'deep learning'}]
+COMMON = set().union(*SAME, *FIELDS)
+# Products and languages ("Python", "Tableau") have capitals in the skills list. The rest ("payroll", "scrum") are kinds of work.
+TOOLS = {a.lower() for a, forms in ALIASES.items() if any(ch.isupper() for ch in forms[0])} | {'dbt'}
+TOOL_PHRASES = ('power bi', 'google analytics', 'sql server', 'spring boot', 'react native', 'power query', 'google cloud')
+
+
+def _parts(keywords):
+    """[(near-equivalents of a word, those that count in a title, where to look)] for each word typed.
+
+    The kind of work must be in the title. Other names can be the company's, and tools can be anywhere in the posting.
+    """
+    in_phrase = {w for phrase in TOOL_PHRASES if phrase in ' '.join(keywords.lower().split()) for w in phrase.split()}
+    out = []
+    for options in _words(keywords):
+        if any(o in TOOLS or o in in_phrase for o in options):
+            out.append((options, options, 'anywhere'))
+        elif COMMON & set(options):
+            near = set(options).union(*(g for g in FIELDS if g & set(options))) if 'analyst' not in options else options
+            out.append((options, sorted(near), 'title'))
+        else:
+            out.append((options, options, 'company'))
+    return out
+
+
 def _is_skill(options):
     return any(o in ALIASES for o in options)
 
@@ -476,10 +504,12 @@ ROWS = 'jobs_boardjob.id IN (SELECT rowid FROM jobs_search WHERE jobs_search MAT
 
 
 def _contains(options, *fields):
+    """Any of these in any of the fields. Short ones must be whole words, or "bi" would be in "mobile"."""
+    edge = r'\y' if connection.vendor == 'postgresql' else r'\b'
     q = Q()
     for option in options:
         for field in fields:
-            q |= Q(**{f'{field}__icontains': option})
+            q |= Q(**{f'{field}__iregex': f'{edge}{option}{edge}'} if len(option) < 4 and option.isalnum() else {f'{field}__icontains': option})
     return q
 
 
@@ -522,24 +552,28 @@ def companies(text):
 
 def _matching(params):
     """(jobs that have the keywords, a condition for having them all in the title or company name), or None."""
-    words = _words(params.get('keywords', ''))
+    words = _parts(params.get('keywords', ''))
     if not words and not (chosen(params) and not params.get('keywords', '').strip()):
         return None
-    # The role ("analyst" in "python data analyst") must be in the title or company name. The other words can be anywhere.
-    role = next((i for i in range(len(words) - 1, -1, -1) if not _is_skill(words[i])), None)
     jobs = BoardJob.objects.all()
     unwanted = [w.strip().lower() for w in params.get('exclude', '').split(',') if re.search(r'\w', w)]
     if has_index():
-        jobs = jobs.extra(where=[ROWS], params=[' AND '.join(
-            _in('title company' if i == role else 'title company body', options) for i, options in enumerate(words))]) if words else jobs
+        columns = {'title': 'title', 'company': 'title company', 'anywhere': 'title company body'}
+        jobs = jobs.extra(where=[ROWS], params=[' AND '.join(_in(columns[place], near) for _, near, place in words)]) if words else jobs
         if unwanted:
             jobs = jobs.extra(where=['NOT ' + ROWS], params=[_in('title', [w + end for w in unwanted for end in ('', 's')])])
-        return jobs, RawSQL(ROWS, [' AND '.join(_in('title company', options) for options in words)], output_field=BooleanField()) if words else None
+        return jobs, RawSQL(ROWS, [' AND '.join(_in('title' if place == 'title' else 'title company', options) for options, _, place in words)],
+                            output_field=BooleanField()) if words else None
     named = Q()
-    for i, options in enumerate(words):
-        named &= _contains(options, 'title', 'board__name')
-        fits = _contains(options, 'title') | Q(board__in=list(Board.objects.filter(_contains(options, 'name')).values_list('pk', flat=True)))
-        if i != role:
+    for options, near, place in words:
+        fits = _contains(near, 'title')
+        if place == 'title':
+            named &= _contains(options, 'title')
+        else:
+            at = Q(board__in=list(Board.objects.filter(_contains(options, 'name')).values_list('pk', flat=True)))
+            named &= fits | at
+            fits |= at
+        if place == 'anywhere':
             fits |= Q(pk__in=BoardJobText.objects.filter(_contains(options, 'skills')).values('pk'))
         jobs = jobs.filter(fits)
     for w in unwanted:

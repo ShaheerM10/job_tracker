@@ -60,7 +60,7 @@
   var form = $('findForm');
   var tracked = new Set(JSON.parse($('tracked-links').textContent));
   var USER = '{{ user.pk }}';
-  var FILTERS = 'find-filters-' + USER, RESULTS = 'find-results-v11-' + USER, VIEW = 'find-view-v2-' + USER;
+  var FILTERS = 'find-filters-' + USER, RESULTS = 'find-results-v12-' + USER, VIEW = 'find-view-v2-' + USER;
   // What is on screen: the filters that were run, the jobs, and the next-page cursor.
   var state = { params: null, jobs: [], cursor: '', outside: 0, boards: [], total: 0, own: 0, companies: [] };
   var resume = null, csrf = document.querySelector('[name=csrfmiddlewaretoken]').value;

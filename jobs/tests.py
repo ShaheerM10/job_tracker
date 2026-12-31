@@ -817,6 +817,25 @@ class CollectionTests(Collected):
         self.assertNotIn(('Data Analyst', 'Stripe'), self.names(level='no_experience'))
         self.assertEqual(self.names(exclude='data'), [])
 
+    def check_field(self):
+        board = self.job('workday', title='Data Analyst').board
+        titles = ['Internship, Chemical Engineer', 'Collision Repair Development Specialist', 'Mobile Engineer', 'Data Engineer, Quality',
+                  'Analytics Engineer', 'BI Developer', 'Backend Engineer II']
+        boards._save(board, '', [feeds._job(t, t, f'https://x.com/{t}', ['Austin, TX'], posted=date.today(), text='Know data analysis, Python and Power BI.')
+                                 for t in titles])
+        self.assertEqual({t for t, _ in self.names(keywords='data engineer', companies='Acme')}, {'Data Engineer, Quality', 'Analytics Engineer', 'BI Developer'})
+        self.assertEqual(self.names(keywords='data engineer', companies='Acme', sort='relevant')[0][0], 'Data Engineer, Quality')
+        self.assertEqual({t for t, _ in self.names(keywords='python power bi data engineer', companies='Acme')}, {'Data Engineer, Quality', 'Analytics Engineer', 'BI Developer'})
+        self.assertIn('Backend Engineer II', {t for t, _ in self.names(keywords='software engineer', companies='Acme')})
+        self.assertEqual(self.names(keywords='payroll engineer', companies='Acme'), [])
+
+    def test_field_must_be_in_the_title(self):
+        self.check_field()
+
+    def test_field_must_be_in_the_title_without_the_index(self):
+        with patch('jobs.boards.has_index', return_value=False):
+            self.check_field()
+
     def test_search(self):
         self.assertEqual(boards.has_index(), connection.vendor == 'sqlite')
         self.check_search()
