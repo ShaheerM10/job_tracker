@@ -500,6 +500,10 @@ def email_tracking(request):
         elif event and action == 'dismiss' and event.result in ('choose', 'unmatched'):
             event.result = 'undone'
             event.save(update_fields=['result'])
+        elif event and (action == 'add' and event.result == 'unmatched' and event.kind == 'rejected' and event.company
+                        or action == 'choose' and event.result == 'choose' and request.POST.get('application') == 'new'):
+            mail.add_rejected(event)
+            messages.success(request, f'{event.application.job_title} at {event.company} was added as rejected.')
         elif event and action == 'choose' and event.result == 'choose':
             app = next((a for a in mail.options(event) if str(a.pk) == request.POST.get('application')), None)
             if app:
@@ -515,7 +519,7 @@ def email_tracking(request):
         e.options = mail.options(e)
     return render(request, 'jobs/email.html', {
         'connection': connection, 'ready': gmail.ready(), 'ask': ask, 'events': [e for e in events if e.result != 'choose'][:40],
-        'reading': bool(connection and not connection.problem and (connection.checked_at is None or connection.older != 'done')),
+        'reading': bool(connection and not connection.lost and (connection.checked_at is None or connection.older != 'done')),
     })
 
 

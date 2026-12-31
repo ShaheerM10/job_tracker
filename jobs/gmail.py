@@ -28,7 +28,8 @@ SCOPE = 'https://www.googleapis.com/auth/gmail.readonly'
 API = 'https://gmail.googleapis.com/gmail/v1/users/me/'
 TOKEN = 'https://oauth2.googleapis.com/token'
 EVERY = timedelta(minutes=15)
-LONGEST = timedelta(minutes=10)  # one reading; the rest is left for the next
+LONGEST = timedelta(minutes=15)  # one reading; the rest is left for the next
+GAP = .25  # seconds between emails, as Gmail limits how many can be opened a minute
 BACK = 200  # days of older rejections to read, once
 
 NOT = ' -in:sent -in:drafts -in:chats -subject:"job alert"'
@@ -105,7 +106,8 @@ def _token(**data):
 
 
 def _get(path, access, **params):
-    for wait in (1, 3, 8, None):
+    slow = False
+    for wait in (2, 10, 30, 60, None):
         try:
             r = requests.get(API + path, params=params, headers={'Authorization': f'Bearer {access}'}, timeout=30)
         except requests.RequestException:
@@ -118,9 +120,10 @@ def _get(path, access, **params):
             raise Problem('The Gmail API is turned off. Turn it on in Google Cloud, then connect again.')
         if r is not None and r.status_code == 401:
             raise Problem('Google no longer lets Trackr read this email. Connect it again.', lost=True)
+        slow = r is not None and (r.status_code == 429 or r.status_code == 403 and 'limit' in r.text.lower())
         if wait:
             time.sleep(wait)
-    raise Problem("Gmail couldn't be read just now. Trackr will try again.")
+    raise Problem('Gmail asked Trackr to slow down. It carries on by itself.' if slow else "Gmail couldn't be read just now. Trackr will try again.")
 
 
 def _text(part, kind):
@@ -131,6 +134,7 @@ def _text(part, kind):
 
 
 def _message(number, access, zone, old):
+    time.sleep(GAP)
     found = _get(f'messages/{number}', access, format='full')
     if not found:  # deleted since
         return None
@@ -153,6 +157,7 @@ def read(connection):
     """Read what is new since last time, then older rejections if that hasn't been finished."""
     began, now = time.monotonic(), timezone.now()
     try:
+        mail.settle(connection.user)
         zone = ZoneInfo(connection.zone or 'UTC')
         access = _token(grant_type='refresh_token', refresh_token=_box().decrypt(connection.key.encode()).decode())['access_token']
         since = connection.checked_at - timedelta(hours=1) if connection.checked_at else now - timedelta(days=3)
@@ -167,7 +172,7 @@ def read(connection):
             _take(connection.user, numbers[i:i + 25], access, zone)
         connection.checked_at, connection.problem = now, ''
         connection.save(update_fields=['checked_at', 'problem'])
-        while connection.older != 'done' and time.monotonic() - began < LONGEST.total_seconds() * .7:
+        while connection.older != 'done' and time.monotonic() - began < LONGEST.total_seconds() * .5:
             found = _get('messages', access, q=f'{REPLIES} older_than:3d newer_than:{BACK}d{NOT}', maxResults=25,
                          **({'pageToken': connection.older} if connection.older else {}))
             _take(connection.user, [m['id'] for m in found.get('messages') or []], access, zone, old=True)

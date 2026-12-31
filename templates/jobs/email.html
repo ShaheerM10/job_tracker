@@ -4,11 +4,11 @@
 <div class="page-head"><div><h1>Email tracking</h1><p>Adds the jobs you apply for and marks rejections, from the emails companies send you.</p></div></div>
 
 {% if ask %}
-<section class="panel mail-ask"><h2>Which application was it?</h2><p class="muted">These rejections don't say enough to be sure.</p>
+<section class="panel mail-ask"><h2>Which application was it?</h2><p class="muted">These emails don't name the job, and you have applied for more than one there.</p>
   {% for e in ask %}
   <form method="post" class="mail-row">{% csrf_token %}<input type="hidden" name="event" value="{{ e.pk }}">
     <div><b>{{ e.company }}</b><span class="muted">{% if e.title %}{{ e.title }}, {% endif %}{{ e.day|date:"M j" }}</span></div>
-    <select name="application" class="form-select" aria-label="Application at {{ e.company }}"><option value="">Pick one</option>{% for a in e.options %}<option value="{{ a.pk }}">{{ a.job_title }}, applied {{ a.applied_date|date:"M j" }}</option>{% endfor %}</select>
+    <select name="application" class="form-select" aria-label="Application at {{ e.company }}"><option value="">Pick one</option><option value="new">Not in my list, add it</option>{% for a in e.options %}<option value="{{ a.pk }}">{{ a.job_title }}, applied {{ a.applied_date|date:"M j" }}</option>{% endfor %}</select>
     <button class="btn btn-main btn-sm" name="action" value="choose">Mark rejected</button><button class="btn btn-sm" name="action" value="dismiss">Dismiss</button>
   </form>
   {% endfor %}
@@ -17,12 +17,12 @@
 
 {% if connection and not connection.lost %}
 <section class="panel mail-state"><div><h2>{{ connection.address }}</h2>
-  <p class="muted" role="status">{% if connection.problem %}{{ connection.problem }}{% elif reading %}Reading your email. The first time can take several minutes, and you can leave this page.{% else %}Last checked {{ connection.checked_at|timesince }} ago. Trackr checks when you visit, up to every 15 minutes.{% endif %}</p></div>
+  <p class="muted" role="status">{% if connection.problem %}{{ connection.problem }} {% if reading %}Some older emails are still to be read.{% endif %}{% elif reading %}Reading your email. The first time can take several minutes, and you can leave this page.{% else %}Last checked {{ connection.checked_at|timesince }} ago. Trackr checks when you visit, up to every 15 minutes.{% endif %}</p></div>
   <form method="post" class="actions">{% csrf_token %}{% if connection.problem %}<button class="btn btn-sm" name="action" value="connect">Connect again</button>{% endif %}<button class="btn btn-sm" name="action" value="disconnect">Disconnect</button></form></section>
 {% else %}
 <section class="panel"><h2>Connect your Gmail</h2>
   {% if connection %}<p class="field-error">{{ connection.problem }}</p>{% endif %}
-  <ul class="mail-points"><li>A confirmation email adds the job, unless you already track it.</li><li>If you track it yourself later, the two become one, with your resume.</li><li>A rejection changes the status. You can undo it here.</li>
+  <ul class="mail-points"><li>A confirmation email adds the job, unless you already track it.</li><li>If you track it yourself later, the two become one, with your resume.</li><li>A rejection changes the status, or adds the job as rejected if you don't track it. You can undo it here.</li>
     <li>Trackr can only read, so it can't send or delete anything. It opens the emails that look like job applications, and keeps the company, job and date, not the email. <a href="{% url 'privacy' %}">Privacy</a></li></ul>
   {% if ready %}<form method="post">{% csrf_token %}<button class="btn btn-main" name="action" value="connect">Connect Gmail</button></form>
   {% else %}<p class="muted">Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to the server first.</p>{% endif %}</section>
@@ -33,11 +33,11 @@
   {% for e in events %}
   <form method="post" class="mail-row">{% csrf_token %}<input type="hidden" name="event" value="{{ e.pk }}">
     <div><b>{% if e.application %}<a href="{% url 'application_detail' e.application.pk %}">{{ e.application.job_title }}</a>{% else %}{{ e.title|default:"Job not named" }}{% endif %}</b><span class="muted">{{ e.company|default:"Company not named" }}, {{ e.day|date:"M j" }}</span></div>
-    <span class="mail-what">{% if e.result == 'added' %}Added{% elif e.result == 'confirmed' %}Confirmed, already tracked{% elif e.result == 'rejected' %}Marked as rejected{% elif e.kind == 'rejected' %}Rejection, not tracked{% else %}Not added{% endif %}</span>
-    {% if e.result == 'unmatched' %}<button class="btn btn-sm" name="action" value="dismiss">Dismiss</button>{% elif e.result != 'confirmed' %}<button class="btn btn-sm" name="action" value="undo">Undo</button>{% endif %}
+    <span class="mail-what">{% if e.result == 'added' %}Added{% if e.kind == 'rejected' %} as rejected{% endif %}{% elif e.result == 'confirmed' %}{% if e.kind == 'rejected' %}Already marked as rejected{% else %}Confirmed, already tracked{% endif %}{% elif e.result == 'rejected' %}Marked as rejected{% elif e.kind == 'rejected' %}Rejection, not tracked{% else %}Not added{% endif %}</span>
+    {% if e.result == 'unmatched' %}{% if e.kind == 'rejected' and e.company %}<button class="btn btn-sm" name="action" value="add">Add</button>{% endif %}<button class="btn btn-sm" name="action" value="dismiss">Dismiss</button>{% elif e.result != 'confirmed' %}<button class="btn btn-sm" name="action" value="undo">Undo</button>{% endif %}
   </form>
   {% endfor %}
 </section>
 {% endif %}
-{% if reading %}<script>setTimeout(function() { if (!document.querySelector('select:focus')) location.reload(); }, 8000);</script>{% endif %}
+{% if reading %}<script>setTimeout(function() { if (!document.querySelector('select:focus')) location.reload(); }, {% if connection.problem %}60000{% else %}8000{% endif %});</script>{% endif %}
 {% endblock %}

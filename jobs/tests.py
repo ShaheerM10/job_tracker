@@ -1254,11 +1254,11 @@ class MailTests(TestCase):
         self.act('choose', event=event.pk, application=app.pk)
         self.assertEqual(self.apps(), [('Data Analyst', 'Amazon', 'applied'), ('Data Scientist', 'Amazon', 'rejected')])
 
-    def test_rejection_for_something_else(self):
+    def test_rejection_with_a_shorter_title(self):
+        self.track('Data Engineer, Trade and Compliance Platform')
         self.track('Data Analyst')
-        self.track(company='Meta')
-        self.send(NO)  # a data engineer at Amazon
-        self.assertEqual({s for *_, s in self.apps()}, {'applied'})
+        self.send(NO)
+        self.assertEqual([s for *_, s in self.apps()], ['applied', 'rejected'])
 
     def test_old_confirmations_are_left_out(self):
         self.track(days=90)
@@ -1272,6 +1272,38 @@ class MailTests(TestCase):
         self.n = 0
         self.send(GOT_IT)
         self.assertEqual(self.apps(), [])
+
+    def test_rejection_for_a_job_that_is_not_tracked(self):
+        board = Board.objects.create(source='ashby', slug='amazon', name='Amazon')
+        BoardJob.objects.create(board=board, job_id='1', title='Data Engineer', url='https://amazon.jobs/1', location='Austin, TX', pay='$100k', digest='')
+        self.track('Data Analyst')
+        self.track(company='Meta')
+        self.send(NO)
+        self.assertEqual(self.apps(), [('Data Analyst', 'Amazon', 'applied'), ('Data Engineer', 'Amazon', 'rejected'), ('Data Engineer', 'Meta', 'applied')])
+        app = JobApplication.objects.get(status='rejected')
+        self.assertEqual((app.job_link, app.location, app.salary_range), ('https://amazon.jobs/1', 'Austin, TX', '$100k'))
+        self.send(NO, subject='The same again')
+        self.send('Thank you for applying to Amazon. Unfortunately, we have decided to pursue other candidates.', subject='And again')
+        self.assertEqual([s for *_, s in self.apps()].count('rejected'), 1)
+        self.assertEqual(JobApplication.objects.count(), 3)
+        self.act('undo', event=MailEvent.objects.get(result='added').pk)
+        self.assertEqual(JobApplication.objects.count(), 2)
+
+    def test_rejection_with_no_title_or_application(self):
+        self.send('Thank you for applying to Amazon. Unfortunately, we have decided to pursue other candidates.')
+        self.assertEqual(self.apps(), [(mail.NO_TITLE, 'Amazon', 'rejected')])
+
+    def test_earlier_questions_are_settled(self):
+        self.track('Data Analyst', company='Tesla')
+        for n, (title, company) in enumerate([('Logistics Analyst, Ocean', 'Tesla'), ('Data Analyst', 'Tesla'), ('', 'Tesla')]):
+            MailEvent.objects.create(user=self.user, message_id=f'q{n}', kind='rejected', company=company, title=title, day=date.today(), result='choose')
+        mail.settle(self.user)
+        self.assertEqual(self.apps(), [('Data Analyst', 'Tesla', 'rejected'), ('Logistics Analyst, Ocean', 'Tesla', 'rejected')])
+        self.assertEqual(MailEvent.objects.filter(result='choose').count(), 1)
+
+    def test_mailing_system_is_not_the_company(self):
+        found = mail.read('Thank you', 'ADP Opportunities <no-reply@adp.com>', 'Thank you for applying. We received your application.')
+        self.assertEqual(found['companies'], [])
 
     def test_other_peoples_events(self):
         self.send(GOT_IT)
@@ -1383,6 +1415,12 @@ class GmailTests(TestCase):
         self.google.add('new', GOT_IT.format(c='Amazon', t='Data Analyst'))
         gmail.read_due()
         self.assertEqual((JobApplication.objects.count(), MailConnection.objects.get().problem), (1, ''))
+
+    def test_told_to_slow_down(self):
+        self.connect()
+        self.google.status = 429
+        gmail.read_due()
+        self.assertContains(self.client.get(reverse('email_tracking')), 'It carries on by itself')
 
     def test_lost_permission(self):
         self.connect()

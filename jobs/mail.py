@@ -108,7 +108,7 @@ SYSTEMS = {'greenhouse', 'greenhouse-mail', 'lever', 'hire', 'ashbyhq', 'ashby',
            'gem', 'wellfound', 'amazonses', 'sendgrid', 'mailgun', 'notifications', 'trakstar', 'hirevue', 'paycomonline', 'paycom', 'paycor', 'monster', 'careerbuilder'}
 SENDER_WORDS = re.compile(
     r"\b(?:careers?|recruit(?:ing|ment|er|ers)?|talent(?:\s+acquisition)?|acquisition|hiring|hr|human\s+resources|people|team|jobs?|staffing|no-?\s?reply|do\s?not\s?reply|"
-    r"notifications?|applications?|applicant\s+tracking|candidate\s+(?:experience|care|support)|candidates?|support|via|system|at|the|from|workday|icims|greenhouse|lever|ashby)\b", re.I)
+    r"notifications?|applications?|applicant\s+tracking|opportunit(?:y|ies)|candidate\s+(?:experience|care|support)|candidates?|support|via|system|at|the|from|workday|icims|greenhouse|lever|ashby)\b", re.I)
 
 
 def _tidy_title(text):
@@ -163,7 +163,9 @@ def read(subject, sender, text):
     # A name in the text that agrees with the sender is the surest.
     companies = [c for c in companies if any(same_company(c, s) for s in sent)] + companies + sent
     companies = list(dict.fromkeys(c for c in companies if c.lower() not in SYSTEMS or c in sent))[:8]
-    return {'kind': kind, 'title': _title(subject, lines, companies), 'companies': companies}
+    # Whether it surely answers an application, and not just mentions one.
+    sure = bool(APPLIED.search(' '.join([subject, *lines])) or re.search(r'\byour\s+(?:\w+\s+)?(?:application|candidacy)\b', ' '.join([subject, *lines]), re.I))
+    return {'kind': kind, 'title': _title(subject, lines, companies), 'companies': companies, 'sure': sure}
 
 
 def _title(subject, lines, companies):
@@ -210,6 +212,13 @@ def _best(title, options, name=lambda o: o.job_title):
     return ranked[0][2]
 
 
+def _inside(title, apps):
+    """The one application whose title has all the same words and more, or fewer: "Data Analyst" and "Data Analyst, Growth Team"."""
+    words = _words(title)
+    found = [a for a in apps if len(words & _words(a.job_title)) >= 2 and (words <= _words(a.job_title) or _words(a.job_title) <= words)]
+    return found[0] if len(found) == 1 else None
+
+
 def _at(companies, rows, name=lambda r: r.company):
     """(the company guess that fits something, those rows)."""
     for company in companies:
@@ -232,6 +241,12 @@ def _listing(companies, title):
     return None
 
 
+def _filled(job):
+    text = getattr(job, 'text', None)
+    return {'job_title': job.title, 'company': job.board.name, 'location': job.location[:200], 'salary_range': job.pay, 'employment_type': job.employment_type,
+            'job_link': job.url[:1000], 'description': text.description if text and text.packed else ''}
+
+
 def _add(user, companies, title, day):
     """A new application from an email, filled in from the job that was opened or the collection."""
     # Someone who pressed Apply on a job there in the last few days was almost certainly applying for that one.
@@ -242,12 +257,18 @@ def _add(user, companies, title, day):
     if click:
         fields = {f: getattr(click, f) for f in ('job_title', 'company', 'location', 'salary_range', 'employment_type', 'job_link')}
     elif job := _listing(companies, title):
-        fields = {'job_title': job.title, 'company': job.board.name, 'location': job.location[:200], 'salary_range': job.pay,
-                  'employment_type': job.employment_type, 'job_link': job.url[:1000]}
+        fields = _filled(job)
     else:
         known = next((b for c in companies for b in Board.objects.filter(name__iexact=c).values_list('name', flat=True)[:1]), '')
         fields = {'job_title': title or NO_TITLE, 'company': company or known or companies[0]}
     return JobApplication.objects.create(user=user, applied_date=day, from_email=True, title_missing=fields['job_title'] == NO_TITLE, **fields)
+
+
+def _already(user, companies, title, day):
+    """The application this rejection repeats, as some companies send two."""
+    lately = MailEvent.objects.filter(user=user, kind='rejected', application__status='rejected', day__gte=day - BEFORE, day__lte=day + BEFORE)
+    _, apps = _at(companies, list({e.application_id: e.application for e in lately.select_related('application')}.values()))
+    return _best(title, apps) or _inside(title, apps) if title else apps[0] if apps else None
 
 
 @transaction.atomic
@@ -285,15 +306,21 @@ def receive(user, message, today=None):
             app, event.result = _add(user, companies, title, day), 'added'
     else:
         company, there = _at(companies, [a for a in apps if a.status in OPEN])
-        app = (_best(title, there) or (there[0] if len(there) == 1 and there[0].title_missing else None)) if title else there[0] if len(there) == 1 else None
+        app = (_best(title, there) or _inside(title, there) or next((a for a in there if a.title_missing), None)) if title else there[0] if len(there) == 1 else None
+        if app and not title and _already(user, companies, '', day):
+            app, there = None, []
         if app:
             event.result, event.previous_status = 'rejected', app.status
             app.status = 'rejected'
             app.save(update_fields=['status', 'updated_at'])
+        elif app := _already(user, companies, title, day):
+            event.result = 'confirmed'
         else:
-            event.result = 'choose' if there else 'unmatched'
+            event.result = 'choose' if there and not title else 'unmatched'
     event.application = app
     event.company = (app.company if app else company or next(iter(companies), ''))[:200]
+    if event.kind == 'rejected' and event.result == 'unmatched' and event.company and (title or found['sure']):
+        add_rejected(event)
     event.save()
     return event
 
@@ -310,6 +337,31 @@ def choose(event, app):
     event.save()
     app.status = 'rejected'
     app.save(update_fields=['status', 'updated_at'])
+
+
+@transaction.atomic
+def add_rejected(event):
+    """Track an application that was only found out about from its rejection. When it was sent isn't known."""
+    job = _listing([event.company], event.title)
+    fields = _filled(job) if job else {'job_title': event.title or NO_TITLE, 'company': event.company}
+    event.application = JobApplication.objects.create(user=event.user, applied_date=event.day, status='rejected', from_email=True,
+                                                      title_missing=not event.title, **fields)
+    event.result = 'added'
+    event.save()
+
+
+def settle(user):
+    """Add the rejections that name a job but were left as questions before."""
+    for event in MailEvent.objects.filter(user=user, kind='rejected', result__in=['choose', 'unmatched']).exclude(company='').exclude(title=''):
+        there = options(event)
+        app = _best(event.title, there) or _inside(event.title, there)
+        if app:
+            choose(event, app)
+        elif app := _already(user, [event.company], event.title, event.day):
+            event.application, event.result = app, 'confirmed'
+            event.save()
+        else:
+            add_rejected(event)
 
 
 @transaction.atomic
