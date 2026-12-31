@@ -60,7 +60,7 @@
   var form = $('findForm');
   var tracked = new Set(JSON.parse($('tracked-links').textContent));
   var USER = '{{ user.pk }}';
-  var FILTERS = 'find-filters-' + USER, RESULTS = 'find-results-v10-' + USER, VIEW = 'find-view-v2-' + USER;
+  var FILTERS = 'find-filters-' + USER, RESULTS = 'find-results-v11-' + USER, VIEW = 'find-view-v2-' + USER;
   // What is on screen: the filters that were run, the jobs, and the next-page cursor.
   var state = { params: null, jobs: [], cursor: '', outside: 0, boards: [], total: 0, own: 0, companies: [] };
   var resume = null, csrf = document.querySelector('[name=csrfmiddlewaretoken]').value;
@@ -124,7 +124,7 @@
     foot.append(el(job.salary_range ? 'b' : 'span', '', job.salary_range || 'Pay not listed'), el('span', '', posted(job)));
     info.append(el('span', 'hit-title', job.title), el('span', 'hit-co', job.company),
                 el('span', 'hit-sub', [job.location, setting(job)].filter(Boolean).join(', ')), foot,
-                el('span', 'hit-on', job.platform));
+                el('span', 'hit-on', job.platform || (job.seen_on ? 'Find on LinkedIn' : '')));
     b.append(logo(job), info);
     var m = score(job);
     if (m && m.overall !== null) b.append(ring(m));
@@ -310,14 +310,14 @@
       var a = el('a', 'btn btn-main', 'Apply on ' + (job.platform === 'Company site' ? 'company site' : job.platform));
       a.href = job.link; a.target = '_blank'; a.rel = 'noopener noreferrer';
       go.append(a);
-    }
+    } else if (job.seen_on) go.append.apply(go, findOriginal(job));
     top.append(co, go);
     var cols = el('div', 'look-cols'), side = el('aside', 'look-side');
     side.append(fit(job), ats(job));
     side.append(glance(job));
     if (job.benefits.length) side.append(list('Benefits', job.benefits, 'perks'));
     cols.append(about(job), side);
-    look.replaceChildren(close, top, el('h2', '', job.title), el('p', 'muted', posted(job)),
+    look.replaceChildren(close, top, el('h2', '', job.title), el('p', 'muted', posted(job) + (job.seen_on ? '. We saw a copy on ' + job.seen_on + ', so check the location and that it is still open.' : '')),
       tags([job.type_label, job.location, job.salary_range, setting(job)].filter(Boolean)), cols);
     look.hidden = false;
     if (moved) look.scrollTop = 0;
@@ -347,6 +347,16 @@
     box.append((none ? 'We found no ' + (p.keywords ? p.keywords + ' ' : '') + 'jobs at ' + state.elsewhere + ' for these dates. ' : '') +
       "We don't collect " + state.elsewhere + "'s jobs ourselves, so some may be missing. ", a);
     return box;
+  }
+
+  // A job seen only on another job board: help find the original instead of linking to the copy.
+  function findOriginal(job) {
+    var li = new URLSearchParams({ keywords: job.title + ' ' + job.company, location: $('f-country').selectedOptions[0].textContent });
+    return [['Search company site', 'btn', 'https://www.google.com/search?q=' + encodeURIComponent('"' + job.title + '" ' + job.company + ' careers')],
+            ['Find on LinkedIn', 'btn btn-main', 'https://www.linkedin.com/jobs/search/?' + li]].map(function(l) {
+      var a = el('a', l[1], l[0]); a.href = l[2]; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      return a;
+    });
   }
 
   function render() {

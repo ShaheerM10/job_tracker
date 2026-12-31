@@ -231,7 +231,7 @@ def _clean(j):
 def _page(query, user_id, today):
     """One page of jobs you can apply to properly. Cached, so repeats don't use a request."""
     # Hashed so any characters in the search are safe in a cache key.
-    key = 'jsearch-4:' + hashlib.sha256(repr(sorted(query.items())).encode()).hexdigest()
+    key = 'jsearch-5:' + hashlib.sha256(repr(sorted(query.items())).encode()).hexdigest()
     page = cache.get(key)
     if page is None:
         count_key = f'jsearch-count:{user_id}:{today}'
@@ -242,7 +242,9 @@ def _page(query, user_id, today):
         cache.set(count_key, cache.get(count_key, 0) + 1, 60 * 60 * 24)
         cleaned = [_clean(j) for j in raw]
         page = {'jobs': [j for j in cleaned if j['link']], 'cursor': cursor if raw else '',
-                'boards': [board_name(r) for r, j in zip(raw, cleaned) if not j['link']]}
+                'boards': [board_name(r) for r, j in zip(raw, cleaned) if not j['link']],
+                # Jobs only seen on other job boards, without a link.
+                'unlinked': [{**j, 'platform': '', 'seen_on': board_name(r) or 'another job board'} for r, j in zip(raw, cleaned) if not j['link']]}
         cache.set(key, page, CACHE_SECONDS)
     return page
 
@@ -271,6 +273,7 @@ def _find(query, user_id, today, enough=ENOUGH_JOBS):
         return job['title'].lower(), job['company'].lower(), job['location'].lower()
     seen = {same(j) for j in page['jobs']}
     return {'jobs': page['jobs'] + [j for j in extra['jobs'] if same(j) not in seen], 'boards': page['boards'],
+            'unlinked': page['unlinked'] + extra['unlinked'],
             'cursor': LINKEDIN_CURSOR + extra['cursor'] if extra['cursor'] else page['cursor']}
 
 
@@ -301,12 +304,23 @@ def _wider(params, user_id, today, enough=ENOUGH_JOBS):
         posted = datetime.fromtimestamp(job['posted_ts'], timezone.utc).date()
         return posted >= start and (not end or posted <= end)
 
+    def wanted(jobs):
+        return [{**j, 'score': relevance(j['title'], params.get('keywords', ''))} for j in jobs
+                if not excluded(j['title'], params.get('exclude', ''))
+                and (not params.get('company') or same_company(params['company'], j['company']))]
+
     kept = [j for j in result['jobs'] if in_window(j)]
-    jobs = [{**j, 'score': relevance(j['title'], params.get('keywords', ''))} for j in kept
-            if not excluded(j['title'], params.get('exclude', ''))
-            and (not params.get('company') or same_company(params['company'], j['company']))]
+    jobs, other_boards = wanted(kept), result['boards']
+    if params.get('company'):
+        # The company is known, so a copy on a job board still shows that the job exists. It is shown once, without that link.
+        titles = {j['title'].lower() for j in jobs}
+        for j in wanted(j for j in result['unlinked'] if in_window(j)):
+            if j['title'].lower() not in titles:
+                titles.add(j['title'].lower())
+                jobs.append(j)
+        other_boards = []
     return {'jobs': jobs, 'cursor': result['cursor'], 'outside_dates': len(result['jobs']) - len(kept),
-            'other_boards': result['boards']}
+            'other_boards': other_boards}
 
 
 def search(params, user_id, today, resume=None):
@@ -354,7 +368,11 @@ def search(params, user_id, today, resume=None):
             except JobSearchError:
                 more = []
             seen = {(j['title'].lower(), j['location'].lower()) for j in wider['jobs']}
-            wider['jobs'] += [j for j in more if in_field(j, keywords) and (j['title'].lower(), j['location'].lower()) not in seen]
+            titles = {j['title'].lower() for j in wider['jobs']}
+            linked = {j['title'].lower() for j in more if j['link']}
+            wider['jobs'] = [j for j in wider['jobs'] if j['link'] or j['title'].lower() not in linked]
+            wider['jobs'] += [j for j in more if in_field(j, keywords) and (j['title'].lower(), j['location'].lower()) not in seen
+                              and (j['link'] or j['title'].lower() not in titles)]
         if missing and keywords:
             wider['jobs'] = [{**j, 'related': not exact(j['title'], keywords)} for j in wider['jobs']]
     after = offset + boards.PAGE

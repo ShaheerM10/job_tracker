@@ -871,6 +871,22 @@ class CollectionTests(TestCase):
         self.assertEqual(self.tesla('engineer', wrong), [(wrong[0], False)])
         self.assertEqual(self.tesla('kafka', ['Platform Developer']), [('Platform Developer', True)])
 
+    def test_jobs_only_on_job_boards(self):
+        def job(title, link, **extra):
+            return {**JOB, 'job_id': title + link, 'job_title': title, 'employer_name': 'Tesla', 'job_apply_link': link, 'apply_options': [], **extra}
+        copy, original = 'https://us.jobrapido.com/1', 'https://www.linkedin.com/jobs/view/1'
+        found = [job('Data Engineer, Manufacturing Quality', copy), job('Data Engineer, Manufacturing Quality', copy + '2'),
+                 job('Sr. Data Engineer, Optimus', copy), job('Sr. Data Engineer, Optimus', original),
+                 job('Data Engineer', copy, employer_name='JobVerse'), job('Welder', copy)]
+        with override_settings(JSEARCH_API_KEY='k'), patch('jobs.job_search.requests.get', return_value=reply(found)):
+            r = self.client.get(reverse('find_jobs_search'), {'keywords': 'data engineer', 'date': 'all', 'companies': 'Tesla'}).json()
+            usual = self.client.get(reverse('find_jobs_search'), {'keywords': 'zzz', 'date': 'all'}).json()
+        self.assertEqual([(j['title'], j['link'], j.get('seen_on')) for j in r['jobs']],
+                         [('Sr. Data Engineer, Optimus', original, None), ('Data Engineer, Manufacturing Quality', '', 'jobrapido.com')])
+        self.assertEqual(r['other_boards'], [])
+        self.assertTrue(all(j['link'] for j in usual['jobs']))  # an ordinary search still leaves them out
+        self.assertEqual(len(usual['other_boards']), 5)
+
     def test_who_reads_workday(self):
         Board.objects.update(next_check=None)
         sources = lambda: {b.source for b in boards._due()}
