@@ -60,7 +60,7 @@
   var form = $('findForm');
   var tracked = new Set(JSON.parse($('tracked-links').textContent));
   var USER = '{{ user.pk }}';
-  var FILTERS = 'find-filters-' + USER, RESULTS = 'find-results-v9-' + USER, VIEW = 'find-view-v2-' + USER;
+  var FILTERS = 'find-filters-' + USER, RESULTS = 'find-results-v10-' + USER, VIEW = 'find-view-v2-' + USER;
   // What is on screen: the filters that were run, the jobs, and the next-page cursor.
   var state = { params: null, jobs: [], cursor: '', outside: 0, boards: [], total: 0, own: 0, companies: [] };
   var resume = null, csrf = document.querySelector('[name=csrfmiddlewaretoken]').value;
@@ -337,14 +337,15 @@
   }
 
   // Trackr doesn't collect this company, so point to the same search on LinkedIn.
-  function onLinkedIn() {
+  function onLinkedIn(none) {
     var p = state.params, days = { today: 1, '3days': 3, week: 7, '14days': 14, month: 30 }[p.date], q = new URLSearchParams();
     q.set('keywords', [p.keywords, state.elsewhere].filter(Boolean).join(' '));
     q.set('location', p.location || $('f-country').selectedOptions[0].textContent);
     if (days) q.set('f_TPR', 'r' + days * 86400);
     var box = el('p', 'list-note'), a = el('a', '', 'Search ' + state.elsewhere + ' on LinkedIn');
     a.href = 'https://www.linkedin.com/jobs/search/?' + q; a.target = '_blank'; a.rel = 'noopener noreferrer';
-    box.append("We don't collect " + state.elsewhere + "'s jobs ourselves, so some may be missing. ", a);
+    box.append((none ? 'We found no ' + (p.keywords ? p.keywords + ' ' : '') + 'jobs at ' + state.elsewhere + ' for these dates. ' : '') +
+      "We don't collect " + state.elsewhere + "'s jobs ourselves, so some may be missing. ", a);
     return box;
   }
 
@@ -383,8 +384,8 @@
     var offSize = all.filter(function(j) { return !view.sizes.includes(sizeOf(j)); }).length;
     var shown = sorted;
     var cards = shown.map(card), related = shown.findIndex(function(j) { return j.related; });
-    if (related >= 0) cards.splice(related, 0, el('p', 'list-note', (related ? 'More' : 'No exact matches. Other') + ' jobs at ' + state.elsewhere));
-    if (state.elsewhere) cards.push(onLinkedIn());
+    if (related >= 0) cards.splice(related, 0, el('p', 'list-note', (related ? 'Similar' : 'No exact matches. Similar') + ' jobs at ' + state.elsewhere));
+    if (state.elsewhere) cards.push(onLinkedIn(!state.jobs.length));
     $('jobList').replaceChildren.apply($('jobList'), cards);
     $('start').hidden = !!state.params;
     $('frame').hidden = !state.params;

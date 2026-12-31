@@ -303,7 +303,7 @@ class ResumeMatchTests(TestCase):
                                  'preferred': ['Go'], 'years': 7, 'degree': 4})
         m = resume_match.match(RESUME, 3.5, needs)
         self.assertEqual((m['keyword'], m['experience'], m['education']), (57, 50, 50))
-        self.assertEqual(m['overall'], 54)
+        self.assertEqual(m['overall'], 48)
         self.assertEqual(m['missing'], ['Kubernetes', 'Go'])
 
     def test_falls_back_to_reading_the_description(self):
@@ -838,7 +838,7 @@ class CollectionTests(TestCase):
             self.check_companies()
 
     def test_company_filter_and_jsearch(self):
-        tesla = [{**JOB, 'employer_name': 'Tesla Motors, Inc.'}, {**JOB, 'job_id': '2', 'employer_name': 'Teslatech'}]
+        tesla = [{**JOB, 'job_title': 'Data Analyst', 'employer_name': n, 'job_id': n} for n in ('Tesla Motors, Inc.', 'Teslatech')]
         with override_settings(JSEARCH_API_KEY='k'), patch('jobs.job_search.requests.get', return_value=reply(tesla)) as get:
             r = self.client.get(reverse('find_jobs_search'), {'keywords': 'data analyst', 'date': 'all', 'companies': 'Stripe'}).json()
             get.assert_not_called()  # Trackr has all of Stripe's jobs
@@ -848,14 +848,28 @@ class CollectionTests(TestCase):
         self.assertIn('at Tesla', get.call_args_list[0].kwargs['params']['query'])
         self.assertIn('choose a company', self.client.get(reverse('find_jobs_search'), {'keywords': ''}).json()['error'])
 
-    def test_related_jobs_when_few_match(self):
+    def tesla(self, keywords, titles, field=()):
+        """Search Tesla, where JSearch gives `titles`, or `field` to the narrower second search."""
         def answer(url, params=None, **kwargs):
-            related = params['query'].startswith('jobs at Tesla')
-            return reply([{**JOB, 'job_id': 'r' if related else 'x', 'job_title': 'Demand Planner' if related else 'Data Engineer', 'employer_name': 'Tesla'}])
+            self.asked.append(params['query'])
+            found = field if params['query'].startswith('data at') and keywords != 'data' else titles
+            return reply([{**JOB, 'job_id': t, 'job_title': t, 'employer_name': 'Tesla', 'job_description': 'Know Kafka. Keep data safe.'} for t in found])
+        self.asked = []
+        cache.clear()
         with override_settings(JSEARCH_API_KEY='k'), patch('jobs.job_search.requests.get', side_effect=answer):
-            r = self.client.get(reverse('find_jobs_search'), {'keywords': 'data', 'date': 'all', 'companies': 'Tesla'}).json()
-        self.assertEqual([(j['title'], j.get('related', False)) for j in r['jobs']], [('Data Engineer', False), ('Demand Planner', True)])
-        self.assertEqual((r['elsewhere'], self.search(companies='Stripe')['elsewhere']), ('Tesla', ''))
+            r = self.client.get(reverse('find_jobs_search'), {'keywords': keywords, 'date': 'all', 'companies': 'Tesla'}).json()
+        self.assertEqual(r['elsewhere'], 'Tesla')
+        return [(j['title'], j.get('related', False)) for j in r['jobs']]
+
+    def test_company_lookup_stays_in_the_field(self):
+        wrong = ['Process Engineer, High Purity Lithium', 'Field Service Technician']
+        self.assertEqual(self.tesla('data engineer', wrong, wrong), [])
+        self.assertEqual(self.tesla('data engineer', [*wrong, 'Data Engineer, Quality'], ['Data Scientist', 'Analytics Engineer', *wrong]),
+                         [('Data Engineer, Quality', False), ('Data Scientist', True), ('Analytics Engineer', True)])
+        self.assertIn('data at Tesla via linkedin', self.asked)
+        self.assertEqual(self.tesla('data', ['Data Engineer', *wrong]), [('Data Engineer', False)])
+        self.assertEqual(self.tesla('engineer', wrong), [(wrong[0], False)])
+        self.assertEqual(self.tesla('kafka', ['Platform Developer']), [('Platform Developer', True)])
 
     def test_who_reads_workday(self):
         Board.objects.update(next_check=None)

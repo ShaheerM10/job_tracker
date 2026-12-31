@@ -51,6 +51,36 @@ def relevance(title, keywords):
     return sum(_has(title, w) for w in words) / len(words) if words else 0
 
 
+# Words that say little about the field: "engineer" alone doesn't make a chemical job fit a search for "data engineer".
+GENERIC = set("""engineer engineering developer development manager management analyst specialist coordinator associate assistant
+technician lead senior sr junior jr staff principal director head intern internship entry level officer consultant administrator
+supervisor representative operator planner architect i ii iii iv""".split())
+NEAR = [{'data', 'analytics', 'analyst', 'bi', 'etl', 'database', 'databases', 'big data'}, {'software', 'backend', 'frontend', 'full stack', 'firmware'},
+        {'ml', 'ai', 'machine learning', 'deep learning'}, {'hr', 'people', 'recruiter', 'recruiting', 'talent'}]
+
+
+def field_words(keywords):
+    """The words that say which field is wanted, each with its near-equivalents."""
+    out = []
+    for options in boards._words(keywords):
+        if not GENERIC & set(options):
+            out.append(sorted(set(options).union(*(g for g in NEAR if g & set(options)))))
+    return out
+
+
+def in_field(job, keywords):
+    """Whether a job is in the field that was searched for. Tools like Kafka may be named only in the posting."""
+    wanted = field_words(keywords)
+    if not wanted:
+        words = boards._words(keywords)
+        return not words or any(_has(job['title'], w) for options in words for w in options)
+    return any(_has(job['title'], w) or boards._is_skill([w]) and _has(job['description'], w) and w != 'data' for options in wanted for w in options)
+
+
+def exact(title, keywords):
+    return all(any(_has(title, w) for w in options) for options in boards._words(keywords))
+
+
 def excluded(title, exclude):
     return any(_has(title, w.strip()) for w in exclude.split(',') if w.strip())
 
@@ -313,14 +343,20 @@ def search(params, user_id, today, resume=None):
                 raise
             notice = str(e)
         wider['jobs'] = [j for j in wider['jobs'] if not boards.have(j['title'], j['company'])]
-        if missing and params.get('keywords', '').strip() and len(wider['jobs']) < ENOUGH_JOBS:
-            # Few matches, so offer the company's other jobs too, marked as only related.
+        keywords = params.get('keywords', '').strip()
+        if missing and keywords:
+            wider['jobs'] = [j for j in wider['jobs'] if in_field(j, keywords)]
+        # "data engineer" becomes "data": few matches, so look for the company's other jobs in the same field.
+        field = ' '.join(w for w in re.split(r'[\s,/]+', keywords) if field_words(w))
+        if missing and field and field.lower() != keywords.lower() and len(wider['jobs']) < ENOUGH_JOBS:
             try:
-                more = _wider({**params, 'keywords': '', 'cursor': LINKEDIN_CURSOR}, user_id, today)['jobs']
+                more = _wider({**params, 'keywords': field, 'cursor': LINKEDIN_CURSOR}, user_id, today)['jobs']
             except JobSearchError:
                 more = []
             seen = {(j['title'].lower(), j['location'].lower()) for j in wider['jobs']}
-            wider['jobs'] += [{**j, 'score': 0, 'related': True} for j in more if (j['title'].lower(), j['location'].lower()) not in seen]
+            wider['jobs'] += [j for j in more if in_field(j, keywords) and (j['title'].lower(), j['location'].lower()) not in seen]
+        if missing and keywords:
+            wider['jobs'] = [{**j, 'related': not exact(j['title'], keywords)} for j in wider['jobs']]
     after = offset + boards.PAGE
     return {**wider, 'jobs': jobs + wider['jobs'], 'total': total, 'notice': notice, 'companies': at,
             'elsewhere': missing[0] if missing else '',

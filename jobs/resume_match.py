@@ -231,7 +231,10 @@ def match(text, years, needs):
     if keyword is not None:  # without skills to compare, a total would mean little
         parts = [(keyword, 60), (experience, 25), (education, 15)]
         parts = [(s, w) for s, w in parts if s is not None]
-        overall = round(sum(s * w for s, w in parts) / sum(w for _, w in parts))
+        # Years and a degree in another field are worth less, so they count in full only when the skills fit.
+        worth = .3 + .7 * keyword / 100
+        total = keyword * 60 + sum(s * w * worth for s, w in parts[1:])
+        overall = round(total / sum(w for _, w in parts))
     return {
         'overall': overall, 'keyword': keyword, 'experience': experience, 'education': education,
         'matched': [s for s in [*required, *preferred] if s in found],
