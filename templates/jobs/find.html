@@ -52,9 +52,11 @@
 
 <dialog class="ask" id="ask" aria-labelledby="askTitle">
   <form id="askForm">
-    <h2 id="askTitle">Which resume did you use?</h2>
+    <h2 id="askTitle">Track this job</h2>
     <p class="muted" id="askJob"></p>
-    <div class="ask-list" id="askList" role="radiogroup" aria-labelledby="askTitle"></div>
+    <h3 class="label">Resume you applied with</h3>
+    <div class="ask-file" id="askPicked" aria-live="polite"></div>
+    <p class="ask-other" id="askOther"></p>
     <input type="file" id="askFile" accept=".pdf,.doc,.docx" hidden>
     <p class="field-error" id="askError" role="alert" hidden></p>
     <div class="actions"><button class="btn btn-main" id="askSave">Track job</button><button type="button" class="btn" id="askCancel">Cancel</button></div>
@@ -303,45 +305,47 @@
   function isTracked(job) { return !!job.saved || !!job.link && tracked.has(job.link); }
 
   // Track: ask which resume was used, then save without leaving the page.
-  var asking = null;
+  var asking = null, picked = null;
   function ask(job) {
     asking = job;
-    var saved = resume && resume.file, name = 'askWhich';
     $('askJob').textContent = job.title + ' at ' + job.company;
-    $('askError').hidden = true; $('askFile').value = '';
-    var options = [job.tailored && ['tailored', job.tailored.filename, 'Tailored to this job'],
-                   saved && ['saved', resume.filename, 'Your usual resume'],
-                   ['new', 'Upload a different one', 'PDF, DOC or DOCX'], ['none', 'No resume', '']].filter(Boolean);
-    $('askList').replaceChildren.apply($('askList'), options.map(function(o, i) {
-      var l = el('label', 'ask-row'), r = el('input'), t = el('span');
-      r.type = 'radio'; r.name = name; r.value = o[0]; r.checked = !i && o[0] !== 'new';
-      t.append(el('b', '', o[1]), el('span', 'small muted', o[2]));
-      if (o[0] === 'new') r.addEventListener('click', function() { $('askFile').click(); });
-      l.append(r, t);
-      return l;
-    }));
+    $('askFile').value = '';
+    pick(job.tailored ? 'tailored' : resume && resume.file ? 'saved' : 'none');
     busy(false);
     $('ask').showModal();
+    $('askSave').focus();
+  }
+  // Show the resume that will be attached, with ways to change it.
+  function pick(choice) {
+    picked = choice;
+    $('askError').hidden = true;
+    var names = { tailored: [asking.tailored && asking.tailored.filename, 'Tailored to this job'], saved: [resume && resume.filename, 'Your usual resume'],
+                  new: [$('askFile').files[0] && $('askFile').files[0].name, 'Only for this application'], none: ['No resume attached', 'PDF, DOC or DOCX'] };
+    var text = el('span'), change = el('button', 'btn btn-sm', choice === 'none' ? 'Upload' : 'Change');
+    text.append(el('b', '', names[choice][0]), el('span', 'small muted', names[choice][1]));
+    change.type = 'button'; change.addEventListener('click', function() { $('askFile').click(); });
+    $('askPicked').classList.toggle('no-file', choice === 'none');
+    $('askPicked').replaceChildren(text, change);
+    var others = [asking.tailored && ['tailored', 'Use the tailored resume'], resume && resume.file && ['saved', 'Use my usual resume'], ['none', 'Track without a resume']];
+    $('askOther').replaceChildren.apply($('askOther'), others.filter(function(o) { return o && o[0] !== choice; }).map(function(o) {
+      var b = el('button', 'link small', o[1]);
+      b.type = 'button'; b.addEventListener('click', function() { pick(o[0]); $('askSave').focus(); });
+      return b;
+    }));
   }
   function busy(on) { $('askSave').disabled = on; $('askSave').textContent = on ? 'Saving…' : 'Track job'; }
   function askProblem(text) { $('askError').textContent = text; $('askError').hidden = false; }
-  $('askFile').addEventListener('change', function() {
-    var f = $('askFile').files[0], row = $('askList').querySelector('[value=new]');
-    row.nextSibling.firstChild.textContent = f ? f.name : 'Upload a different one';
-    $('askError').hidden = true;
-  });
+  $('askFile').addEventListener('change', function() { if ($('askFile').files[0]) pick('new'); });
   $('askCancel').addEventListener('click', function() { $('ask').close(); });
   $('ask').addEventListener('click', function(e) { if (e.target === $('ask')) $('ask').close(); });
   $('askForm').addEventListener('submit', async function(e) {
     e.preventDefault();
-    var job = asking, picked = $('askList').querySelector('input:checked');
-    if (!picked) return askProblem('Choose a resume, or No resume.');
-    if (picked.value === 'new' && !$('askFile').files[0]) { $('askFile').click(); return askProblem('Choose a file to upload.'); }
+    var job = asking;
     var fd = new FormData();
-    var fields = { choice: picked.value, id: job.id, job_link: job.link || '', job_title: job.title, company: job.company, location: job.location,
+    var fields = { choice: picked, id: job.id, job_link: job.link || '', job_title: job.title, company: job.company, location: job.location,
       salary_range: job.salary_range, employment_type: job.employment_type, description: job.description };
     Object.keys(fields).forEach(function(k) { fd.append(k, fields[k] || ''); });
-    if (picked.value === 'new') fd.append('resume', $('askFile').files[0]);
+    if (picked === 'new') fd.append('resume', $('askFile').files[0]);
     busy(true);
     var data = await post('{% url "find_jobs_track" %}', fd).catch(function() { return { error: 'Could not reach the server.' }; });
     busy(false);
