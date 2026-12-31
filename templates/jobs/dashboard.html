@@ -7,10 +7,9 @@
   <a href="{% url 'find_jobs' %}" class="btn btn-main"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>Find jobs</a>
 </div>
 {% if not total %}
-<div class="panel empty"><h2>Your board is empty</h2><p>Search for a job to apply to, or add one you've already sent.</p>
+<div class="panel empty"><h2>No applications yet</h2><p>Search for a job to apply to, or add one you've already sent.</p>
   <div class="actions"><a href="{% url 'find_jobs' %}" class="btn btn-main">Find jobs</a><a href="{% url 'add_application' %}" class="btn">Add application</a></div></div>
 {% else %}
-{% csrf_token %}
 <div class="tiles">
   <section class="tile tile-rate"><div><h2>Reply rate</h2><p>{{ responded_count }} of {{ total }} applications got past the first step.</p></div>
     <div class="ring" style="--v:{{ response_rate }}">{{ response_rate }}%</div></section>
@@ -21,27 +20,11 @@
     {% if quiet %}<div class="chase">{% for q in quiet %}<a href="{% url 'application_detail' q.app.pk %}">{% include 'jobs/_logo.html' with company=q.app.company size='logo-sm' %}<div><b>{{ q.app.company }}</b><span>No reply in {{ q.days }} days</span></div></a>{% endfor %}</div>
     {% else %}<p style="margin-top:10px">Nobody has kept you waiting more than two weeks.</p>{% endif %}</section>
 </div>
-<div class="board">
-  {% for c in board %}
-  <section class="col s-{{ c.value }}" data-status="{{ c.value }}" aria-label="{{ c.label }}">
-    <div class="col-head"><span>{{ c.label }}</span><span>{{ c.count }}</span></div>
-    {% for a in c.apps %}
-    <a class="deal" href="{% url 'application_detail' a.app.pk %}" draggable="true" data-pk="{{ a.app.pk }}">
-      <span class="deal-top">{% include 'jobs/_logo.html' with company=a.app.company size='logo-sm' %}<span>{{ a.app.company }}</span></span>
-      <b>{{ a.app.job_title }}</b><small>{% if a.app.status == 'accepted' %}Accepted{% elif a.days == 0 %}Applied today{% else %}Applied {{ a.days }} day{{ a.days|pluralize }} ago{% endif %}</small>
-    </a>
-    {% empty %}<p class="col-none">Drag one here when you get this far</p>{% endfor %}
-    {% if c.more %}<a class="col-more" href="{% url 'application_list' %}?status={{ c.value }}">{{ c.more }} more</a>{% endif %}
-  </section>
-  {% endfor %}
-</div>
-{% if closed_count %}<p class="muted" style="margin-top:14px">Not shown: {% if rejected_count %}<a href="{% url 'application_list' %}?status=rejected">{{ rejected_count }} rejected</a>{% endif %}{% if rejected_count and withdrawn_count %} and {% endif %}{% if withdrawn_count %}<a href="{% url 'application_list' %}?status=withdrawn">{{ withdrawn_count }} withdrawn</a>{% endif %}</p>{% endif %}
-<section class="section panel">
+<section class="panel">
   <div class="panel-head"><h2>Applications sent</h2>
     <div class="seg" role="group" aria-label="Group by"><button type="button" data-scale="day" class="active" aria-pressed="true">Day</button><button type="button" data-scale="week" aria-pressed="false">Week</button><button type="button" data-scale="month" aria-pressed="false">Month</button><button type="button" data-scale="year" aria-pressed="false">Year</button></div></div>
   <div class="chart"><canvas id="sentChart" role="img" aria-label="Bar chart of applications sent over time"></canvas></div>
 </section>
-<div class="notice" id="notice" role="status"></div>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <script>
 const scaleData = {
@@ -75,34 +58,6 @@ document.querySelectorAll('[data-scale]').forEach(btn => btn.addEventListener('c
   document.querySelectorAll('[data-scale]').forEach(b => { b.classList.toggle('active', b === btn); b.setAttribute('aria-pressed', b === btn); });
   draw(btn.dataset.scale);
 }));
-
-// Drag a card to another column to change its status.
-const token = document.querySelector('[name=csrfmiddlewaretoken]').value;
-let dragged = null;
-document.querySelectorAll('.deal').forEach(card => {
-  card.addEventListener('dragstart', e => { dragged = card; card.classList.add('drag'); e.dataTransfer.effectAllowed = 'move'; });
-  card.addEventListener('dragend', () => { card.classList.remove('drag'); });
-});
-document.querySelectorAll('.col').forEach(col => {
-  col.addEventListener('dragover', e => { if (dragged) { e.preventDefault(); col.classList.add('over'); } });
-  col.addEventListener('dragleave', e => { if (!col.contains(e.relatedTarget)) col.classList.remove('over'); });
-  col.addEventListener('drop', async e => {
-    e.preventDefault(); col.classList.remove('over');
-    const card = dragged; dragged = null;
-    if (!card || card.closest('.col') === col) return;
-    try {
-      const res = await fetch('/applications/' + card.dataset.pk + '/status/', {
-        method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest', 'X-CSRFToken': token },
-        body: new URLSearchParams({ status: col.dataset.status })
-      });
-      if (!(await res.json()).ok) throw new Error();
-      location.reload();
-    } catch (err) {
-      const n = document.createElement('div'); n.className = 'error'; n.textContent = 'Not moved. Check your connection and try again.';
-      document.getElementById('notice').replaceChildren(n); setTimeout(() => n.remove(), 3500);
-    }
-  });
-});
 </script>
 {% endif %}
 {% endblock %}

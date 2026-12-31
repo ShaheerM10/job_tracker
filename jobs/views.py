@@ -150,15 +150,6 @@ def dashboard(request):
     def aged(app):
         return {'app': app, 'days': max((today - app.applied_date).days, 0)}
 
-    # The board: one column per stage, newest first. Accepted jobs sit with offers.
-    labels = dict(JobApplication.STATUS_CHOICES)
-    board = []
-    for stage in ('applied', 'screening', 'interview', 'technical', 'offer'):
-        statuses = ['offer', 'accepted'] if stage == 'offer' else [stage]
-        count = sum(status_counts.get(s, 0) for s in statuses)
-        cards = apps.filter(status__in=statuses).order_by('-applied_date', '-id')[:4]
-        board.append({'value': stage, 'label': labels[stage], 'count': count,
-                      'apps': [aged(a) for a in cards], 'more': max(count - 4, 0)})
     quiet = [aged(a) for a in apps.filter(status='applied', applied_date__lte=today - timedelta(days=14))
              .order_by('-applied_date')[:2]]
     last_week = [(today - timedelta(days=i), daily_map.get(today - timedelta(days=i), 0)) for i in range(6, -1, -1)]
@@ -170,7 +161,6 @@ def dashboard(request):
         'total': total,
         'status_counts': status_counts,
         'greeting': 'Good morning' if hour < 12 else 'Good afternoon' if hour < 18 else 'Good evening',
-        'board': board,
         'quiet': quiet,
         'week': [{'day': d.strftime('%a')[0], 'count': n, 'height': round(n / busiest * 70)} for d, n in last_week],
         'responded_count': sum(status_counts.get(s, 0) for s in responded_statuses),

@@ -387,13 +387,12 @@ class PageTests(TestCase):
                                              status=status, applied_date=date.today() - timedelta(days=days))
 
     def test_dashboard(self):
-        self.assertContains(self.client.get(reverse('dashboard')), 'Your board is empty')
+        self.assertContains(self.client.get(reverse('dashboard')), 'No applications yet')
         for status, days in (('applied', 60), ('interview', 3), ('accepted', 5), ('rejected', 90)):
             self.add(status, days)
         r = self.client.get(reverse('dashboard'))
-        self.assertEqual([c['count'] for c in r.context['board']], [1, 0, 1, 0, 1])
         self.assertEqual([q['days'] for q in r.context['quiet']], [60])
-        self.assertContains(r, '1 rejected')
+        self.assertNotContains(r, 'class="board"')
 
     def test_every_status_has_a_detail_page(self):
         for status, _ in JobApplication.STATUS_CHOICES:
