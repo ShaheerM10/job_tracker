@@ -71,7 +71,7 @@ Town names are from [GeoNames](https://www.geonames.org) (CC BY 4.0).
 
 ## Email tracking
 
-Account menu > Email tracking connects Gmail, read-only. `jobs/gmail.py` fetches the emails that look like job applications when the user visits,
+Account menu > Email tracking connects Gmail, read-only. `jobs/gmail.py` fetches the emails that look like job applications, from the day it was connected, when the user visits,
 at most every 15 minutes, and `jobs/mail.py` reads them by keyword, adds missing applications and marks rejections. Trackr keeps the company,
 job title and date, not the email.
 

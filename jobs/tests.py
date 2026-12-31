@@ -394,6 +394,20 @@ class PageTests(TestCase):
         self.assertEqual([q['days'] for q in r.context['quiet']], [60])
         self.assertNotContains(r, 'class="board"')
 
+    def test_list_filters_and_sorts(self):
+        for status, days in (('applied', 40), ('rejected', 3), ('applied', 1)):
+            self.add(status, days)
+        def shown(**params):
+            r = self.client.get(reverse('application_list'), params)
+            return [a.pk for a in r.context['apps']], r
+        newest, r = shown()
+        self.assertEqual([(label, n) for _, label, n in r.context['filters']], [('All', 3), ('Applied', 2), ('Rejected', 1)])
+        self.assertContains(r, (date.today() - timedelta(days=40)).strftime('%B %Y'))
+        self.assertEqual(shown(sort='oldest')[0], newest[::-1])
+        self.assertEqual(len(shown(status='applied', sort='company')[0]), 2)
+        self.assertEqual(shown(sort='nonsense', page='99')[0], newest)
+        self.assertContains(shown(status='offer')[1], 'No matches')
+
     def test_every_status_has_a_detail_page(self):
         for status, _ in JobApplication.STATUS_CHOICES:
             r = self.client.get(reverse('application_detail', args=[self.add(status, 1).pk]))
@@ -1211,7 +1225,7 @@ class MailTests(TestCase):
         self.send('Thank you for applying to Amazon.')
         app = JobApplication.objects.get()
         self.assertEqual((app.job_title, app.title_missing), (mail.NO_TITLE, True))
-        self.assertContains(self.client.get(reverse('application_list')), 'add the job title')
+        self.assertContains(self.client.get(reverse('application_list')), 'Add the job title')
         self.client.post(reverse('edit_application', args=[app.pk]), {'job_title': 'Analyst', 'company': 'Amazon', 'status': 'applied', 'applied_date': date.today()})
         self.assertFalse(JobApplication.objects.get().title_missing)
 
@@ -1260,12 +1274,6 @@ class MailTests(TestCase):
         self.send(NO)
         self.assertEqual([s for *_, s in self.apps()], ['applied', 'rejected'])
 
-    def test_old_confirmations_are_left_out(self):
-        self.track(days=90)
-        self.send(GOT_IT, company='Meta', days=80, old=True)
-        self.send(NO, days=70, old=True)
-        self.assertEqual(self.apps(), [('Data Engineer', 'Amazon', 'rejected')])
-
     def test_same_email_twice(self):
         self.send(GOT_IT)
         self.act('undo', event=MailEvent.objects.get().pk)
@@ -1297,7 +1305,8 @@ class MailTests(TestCase):
         self.track('Data Analyst', company='Tesla')
         for n, (title, company) in enumerate([('Logistics Analyst, Ocean', 'Tesla'), ('Data Analyst', 'Tesla'), ('', 'Tesla')]):
             MailEvent.objects.create(user=self.user, message_id=f'q{n}', kind='rejected', company=company, title=title, day=date.today(), result='choose')
-        mail.settle(self.user)
+        MailEvent.objects.create(user=self.user, message_id='old', kind='rejected', company='Uber', title='Planner', day=date.today() - timedelta(days=9), result='unmatched')
+        mail.settle(self.user, date.today())
         self.assertEqual(self.apps(), [('Data Analyst', 'Tesla', 'rejected'), ('Logistics Analyst, Ocean', 'Tesla', 'rejected')])
         self.assertEqual(MailEvent.objects.filter(result='choose').count(), 1)
 
@@ -1340,8 +1349,8 @@ class Google:
         if url.endswith('/profile'):
             return self.answer({'emailAddress': 'me@gmail.com'})
         if url.endswith('/messages'):
-            old = 'older_than' in params['q']
-            every = [n for n, m in self.messages.items() if (m['days'] > 3) == old]
+            after = int(params['q'].split('after:')[1].split()[0]) * 1000
+            every = [n for n, m in self.messages.items() if int(m['internalDate']) >= after]
             at = int(params.get('pageToken', 0))
             more = {'nextPageToken': str(at + params['maxResults'])} if at + params['maxResults'] < len(every) else {}
             return self.answer({'messages': [{'id': n} for n in every[at:at + params['maxResults']]], **more})
@@ -1386,24 +1395,36 @@ class GmailTests(TestCase):
         self.assertContains(self.connect(), 'Gmail API is turned off')
         self.assertFalse(MailConnection.objects.exists())
 
-    def test_reads_new_and_older_once(self):
-        for company, days in (('Amazon', 60), ('Meta', 50)):
-            JobApplication.objects.create(user=self.user, job_title='Data Engineer', company=company, applied_date=date.today() - timedelta(days=days))
+    def test_reads_from_the_day_it_was_connected(self):
+        JobApplication.objects.create(user=self.user, job_title='Data Engineer', company='Meta', applied_date=date.today() - timedelta(days=50))
         self.google.add('new', GOT_IT.format(c='Stripe', t='Data Analyst'), sender='Stripe <x@stripe.com>')
         self.google.add('html', '<p>' + NO.format(c='Meta', t='Data Engineer') + '</p>', sender='Meta <x@meta.com>', kind='text/html')
-        for i in range(30):
-            self.google.add(f'x{i}', 'Unfortunately the sale has ended', days=9)
-        self.google.add('old', NO.format(c='Amazon', t='Data Engineer'), days=40)
-        self.google.add('old-yes', GOT_IT.format(c='Uber', t='Data Engineer'), days=40)
+        self.google.add('old', NO.format(c='Uber', t='Data Engineer'), days=2, sender='Uber <x@uber.com>')
         self.connect()
         gmail.read_due()
-        self.assertEqual(sorted(JobApplication.objects.values_list('company', 'status')), [('Amazon', 'rejected'), ('Meta', 'rejected'), ('Stripe', 'applied')])
+        self.assertEqual(sorted(JobApplication.objects.values_list('company', 'status')), [('Meta', 'rejected'), ('Stripe', 'applied')])
         connection = MailConnection.objects.get()
-        self.assertEqual((connection.older, connection.problem, connection.busy_until), ('done', '', None))
+        self.assertEqual((connection.problem, connection.busy_until), ('', None))
         self.google.asked = []
         gmail.read_due()
         self.assertEqual(self.google.asked, [])  # not due for another 15 minutes
         self.assertContains(self.client.get(reverse('email_tracking')), 'Last checked')
+
+    def test_undo_everything_older(self):
+        self.connect()
+        for n, (company, days) in enumerate([('Uber', 40), ('Tesla', 90), ('Meta', 0)]):
+            if company == 'Tesla':
+                JobApplication.objects.create(user=self.user, job_title='Data Engineer', company='Tesla', applied_date=date.today() - timedelta(days=99))
+            mail.receive(self.user, {'id': str(n), 'from': f'{company} <x@{company}.com>', 'subject': 'Update', 'text': NO.format(c=company, t='Data Engineer'),
+                                     'day': str(date.today() - timedelta(days=days))})
+        kept = mail.receive(self.user, {'id': 'k', 'from': 'Sony <x@sony.com>', 'subject': 'Update', 'text': NO.format(c='Sony', t='Planner'),
+                                        'day': str(date.today() - timedelta(days=5))}).application
+        kept.resume = 'r.pdf'
+        kept.save()
+        self.assertContains(self.client.get(reverse('email_tracking')), 'Undo 2 from before')
+        self.client.post(reverse('email_tracking'), {'action': 'undo_older'})
+        self.assertEqual(sorted(JobApplication.objects.values_list('company', 'status')), [('Meta', 'rejected'), ('Sony', 'rejected'), ('Tesla', 'applied')])
+        self.assertNotContains(self.client.get(reverse('email_tracking')), 'from before')
 
     def test_passing_problem_is_tried_again(self):
         self.connect()

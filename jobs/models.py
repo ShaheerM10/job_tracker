@@ -1,4 +1,5 @@
 import zlib
+from zoneinfo import ZoneInfo
 
 import datetime
 import secrets
@@ -171,10 +172,14 @@ class MailConnection(models.Model):
     zone = models.CharField(max_length=60, blank=True)
     checked_at = models.DateTimeField(blank=True, null=True)
     busy_until = models.DateTimeField(blank=True, null=True)  # being read now
-    older = models.CharField(max_length=200, blank=True)  # how far through older emails, or 'done'
     problem = models.CharField(max_length=200, blank=True)
     lost = models.BooleanField(default=False)  # has to be connected again
     created_at = models.DateTimeField(auto_now_add=True)
+
+    @property
+    def first_day(self):
+        """The day permission was given. Emails from before it are left alone."""
+        return self.created_at.astimezone(ZoneInfo(self.zone or 'UTC')).date()
 
     def __str__(self):
         return self.user.email

@@ -1,31 +1,31 @@
 {% extends 'app_base.html' %}
 {% block title %}Applications | Trackr{% endblock %}
 {% block page_content %}
-<div class="page-head"><h1>Applications</h1>
-  <form method="get" class="search" role="search">{% if current_status %}<input type="hidden" name="status" value="{{ current_status }}">{% endif %}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
-    <input type="search" name="search" class="form-input" aria-label="Search company, role or location" placeholder="Company, role or location" value="{{ search }}"></form></div>
-<div class="tools"><nav class="tabs" aria-label="Filter by status">
-  <a href="{% url 'application_list' %}" {% if not current_status %}aria-current="page"{% endif %}>All</a>
-  {% for value, label in status_choices %}<a href="?status={{ value }}" {% if current_status == value %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
-</nav><a class="tools-link" href="{% url 'email_tracking' %}">{% if mail_questions %}{{ mail_questions }} email{{ mail_questions|pluralize }} to check{% else %}Email tracking{% endif %}</a></div>
+<div class="page-head"><h1>Applications</h1><a class="tools-link" href="{% url 'email_tracking' %}">{% if mail_questions %}{{ mail_questions }} email{{ mail_questions|pluralize }} to check{% else %}Email tracking{% endif %}</a></div>
+<form method="get" class="list-tools" id="listTools">
+  <div class="search" role="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+    <input type="search" name="search" class="form-input" aria-label="Search job, company or location" placeholder="Search job, company or location" value="{{ search }}"></div>
+  <select name="status" class="form-select" aria-label="Status">{% for value, label, n in filters %}<option value="{{ value }}" {% if current_status == value %}selected{% endif %}>{{ label }} ({{ n }})</option>{% endfor %}</select>
+  <select name="sort" class="form-select" aria-label="Sort by">{% for value, label in sorts %}<option value="{{ value }}" {% if sort == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+  <noscript><button class="btn">Show</button></noscript>
+</form>
 {% if apps %}
 {% csrf_token %}
-<ul class="apps">
+<div class="apps">
   {% for app in apps %}
-  <li class="app">
+  {% if by_month %}{% ifchanged app.applied_date|date:"Y m" %}<h2 class="apps-month">{{ app.applied_date|date:"F Y" }}</h2>{% endifchanged %}{% endif %}
+  <article class="app">
     {% include 'jobs/_logo.html' with company=app.company size='' %}
-    <div><h3><a href="{% url 'application_detail' app.pk %}">{{ app.job_title }}</a></h3><span class="muted">{{ app.company }}</span>{% if app.from_email %}<span class="from-mail">From email{% if app.title_missing %}, <a href="{% url 'edit_application' app.pk %}">add the job title</a>{% endif %}</span>{% endif %}</div>
-    <div class="app-pay">{{ app.salary_range|default:"" }}<span>{{ app.location|default:"" }}</span></div>
-    <div class="app-status"><select class="status s-{{ app.status }}" data-pk="{{ app.pk }}" data-was="{{ app.status }}" aria-label="Status for {{ app.job_title }} at {{ app.company }}">
-      {% for value, label in status_choices %}<option value="{{ value }}" {% if app.status == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
-    <div class="app-date muted">{{ app.applied_date|date:"M j, Y" }}</div>
-    <div class="app-links">
-      {% if app.resume %}<a class="icon" href="{% url 'view_resume' app.pk %}" aria-label="View resume" title="View resume"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M9 12h6M9 16h6"/></svg></a>{% endif %}
-      <a class="icon" href="{% url 'edit_application' app.pk %}" aria-label="Edit {{ app.job_title }}" title="Edit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-4L16 5l3 3L8 19z"/></svg></a>
-      <a class="icon" href="{% url 'delete_application' app.pk %}" aria-label="Delete {{ app.job_title }}" title="Delete"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13"/></svg></a></div>
-  </li>
+    <div class="app-main"><h3><a href="{% url 'application_detail' app.pk %}">{{ app.job_title }}</a></h3>
+      <p><b>{{ app.company }}</b>{% if app.location %}<span>{{ app.location }}</span>{% endif %}{% if app.employment_type %}<span>{{ app.get_employment_type_display }}</span>{% endif %}{% if app.salary_range %}<span>{{ app.salary_range }}</span>{% endif %}{% if app.title_missing %}<a href="{% url 'edit_application' app.pk %}">Add the job title</a>{% elif app.from_email %}<span>From email</span>{% endif %}</p></div>
+    <time class="app-date" datetime="{{ app.applied_date|date:"Y-m-d" }}">{{ app.applied_date|date:"M j" }}{% if not by_month %}, {{ app.applied_date|date:"Y" }}{% endif %}</time>
+    <span class="app-status s-{{ app.status }}"><select data-pk="{{ app.pk }}" data-was="{{ app.status }}" aria-label="Status for {{ app.job_title }} at {{ app.company }}">
+      {% for value, label in status_choices %}<option value="{{ value }}" {% if app.status == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></span>
+    <details class="pop app-menu"><summary class="icon" aria-label="More for {{ app.job_title }}"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></summary>
+      <div class="pop-box">{% if app.job_link %}<a href="{{ app.job_link }}" target="_blank" rel="noopener noreferrer">Open posting</a>{% endif %}{% if app.resume %}<a href="{% url 'view_resume' app.pk %}">View resume</a>{% endif %}<a href="{% url 'edit_application' app.pk %}">Edit</a><a href="{% url 'delete_application' app.pk %}">Delete</a></div></details>
+  </article>
   {% endfor %}
-</ul>
+</div>
 <div class="pager">
   <span class="muted">{{ page_obj.start_index }} to {{ page_obj.end_index }} of {{ total_count }}</span>
   {% if page_obj.paginator.num_pages > 1 %}
@@ -68,8 +68,9 @@ document.querySelectorAll('select[data-pk]').forEach(function(sel) {
       sel.value = sel.dataset.was;
       notify('Status not changed. Check your connection and try again.', true);
     }
-    sel.className = 'status s-' + sel.value;
+    sel.parentElement.className = 'app-status s-' + sel.value;
   });
 });
+document.querySelectorAll('#listTools select').forEach(function(sel) { sel.addEventListener('change', function() { sel.form.submit(); }); });
 </script>
 {% endblock %}

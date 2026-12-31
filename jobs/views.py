@@ -6,7 +6,7 @@ from django.core.cache import cache
 from django.core.files import File
 from django.core.paginator import Paginator
 from django.db.models import Count, Q
-from django.db.models.functions import TruncMonth
+from django.db.models.functions import Lower, TruncMonth
 from django.conf import settings
 from django.utils import timezone
 from django.http import FileResponse, Http404, JsonResponse
@@ -193,38 +193,26 @@ def dashboard(request):
 @login_required
 def application_list(request):
     gmail.read_in_background(request.user)
-    apps = JobApplication.objects.filter(user=request.user).order_by('-applied_date', '-id')
-    status_filter = request.GET.get('status', '')
-    search = request.GET.get('search', '').strip()
-    if status_filter:
-        apps = apps.filter(status=status_filter)
+    mine = JobApplication.objects.filter(user=request.user)
+    counts = dict(mine.order_by().values_list('status').annotate(n=Count('pk')))
+    apps, status, search = mine, request.GET.get('status', ''), request.GET.get('search', '').strip()
+    sorts = {'': ('Newest first', ['-applied_date', '-id']), 'oldest': ('Oldest first', ['applied_date', 'id']), 'company': ('Company A to Z', [Lower('company'), '-applied_date'])}
+    sort = request.GET.get('sort', '') if request.GET.get('sort') in sorts else ''
+    if status:
+        apps = apps.filter(status=status)
     if search:
-        apps = apps.filter(
-            Q(job_title__icontains=search)
-            | Q(company__icontains=search)
-            | Q(location__icontains=search)
-        )
-
-    total_count = apps.count()
-    paginator = Paginator(apps, 10)
-    page_obj = paginator.get_page(request.GET.get('page'))
-
-    querystring = request.GET.copy()
-    querystring.pop('page', None)
-    base_qs = querystring.urlencode()
-
-    context = {
-        'page_obj': page_obj,
-        'apps': page_obj.object_list,
-        'paginator': paginator,
-        'total_count': total_count,
-        'status_choices': JobApplication.STATUS_CHOICES,
-        'current_status': status_filter,
-        'search': search,
-        'mail_questions': MailEvent.objects.filter(user=request.user, result='choose').count(),
-        'base_qs': base_qs,
-    }
-    return render(request, 'jobs/list.html', context)
+        apps = apps.filter(Q(job_title__icontains=search) | Q(company__icontains=search) | Q(location__icontains=search))
+    apps = apps.order_by(*sorts[sort][1])
+    page = Paginator(apps, 25).get_page(request.GET.get('page'))
+    rest = request.GET.copy()
+    rest.pop('page', None)
+    return render(request, 'jobs/list.html', {
+        'page_obj': page, 'apps': page.object_list, 'total_count': page.paginator.count, 'by_month': sort != 'company',
+        'status_choices': JobApplication.STATUS_CHOICES, 'search': search, 'current_status': status, 'sort': sort,
+        'filters': [('', 'All', sum(counts.values()))] + [(v, label, counts[v]) for v, label in JobApplication.STATUS_CHOICES if counts.get(v)],
+        'sorts': [(k, label) for k, (label, _) in sorts.items()],
+        'mail_questions': MailEvent.objects.filter(user=request.user, result='choose').count(), 'base_qs': rest.urlencode(),
+    })
 
 
 @login_required
@@ -494,7 +482,12 @@ def email_tracking(request):
             gmail.disconnect(connection)
             messages.success(request, 'Gmail is disconnected. Trackr can no longer read it.')
         event = MailEvent.objects.filter(user=request.user, pk=request.POST.get('event') if request.POST.get('event', '').isdigit() else 0).first()
-        if event and action == 'undo':
+        if action == 'undo_older' and connection:
+            older = list(mail.before(request.user, connection.first_day))
+            for e in older:
+                mail.undo(e)
+            messages.success(request, f'{len(older)} undone.')
+        elif event and action == 'undo':
             mail.undo(event)
             messages.success(request, 'Undone.')
         elif event and action == 'dismiss' and event.result in ('choose', 'unmatched'):
@@ -519,7 +512,8 @@ def email_tracking(request):
         e.options = mail.options(e)
     return render(request, 'jobs/email.html', {
         'connection': connection, 'ready': gmail.ready(), 'ask': ask, 'events': [e for e in events if e.result != 'choose'][:40],
-        'reading': bool(connection and not connection.lost and (connection.checked_at is None or connection.older != 'done')),
+        'older': mail.before(request.user, connection.first_day).count() if connection else 0,
+        'reading': bool(connection and not connection.lost and connection.checked_at is None),
     })
 
 

@@ -7,6 +7,7 @@ import re
 from datetime import date, timedelta
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from . import feeds
@@ -282,8 +283,7 @@ def receive(user, message, today=None):
     except ValueError:
         day = today or timezone.localdate()
     found = read(str(message.get('subject') or ''), str(message.get('from') or ''), str(message.get('text') or ''))
-    # Old confirmations are skipped, as those applications have either been tracked by now or were left out on purpose.
-    if not found or message.get('old') and found['kind'] == 'applied':
+    if not found:
         return None
     title, companies = found['title'], found['companies']
     event = MailEvent(user=user, message_id=number, kind=found['kind'], title=title, day=day)
@@ -350,8 +350,15 @@ def add_rejected(event):
     event.save()
 
 
-def settle(user):
-    """Add the rejections that name a job but were left as questions before."""
+def before(user, day):
+    """What was done because of emails from before this day."""
+    bare = Q(application__from_email=True) & (Q(application__resume='') | Q(application__resume=None))
+    return MailEvent.objects.filter(user=user, day__lt=day, application__isnull=False).filter(Q(result='rejected') | Q(result='added') & bare)
+
+
+def settle(user, first_day):
+    """Add the rejections that name a job but were left as questions before, and drop questions about older emails."""
+    MailEvent.objects.filter(user=user, day__lt=first_day, result__in=['choose', 'unmatched']).update(result='undone')
     for event in MailEvent.objects.filter(user=user, kind='rejected', result__in=['choose', 'unmatched']).exclude(company='').exclude(title=''):
         there = options(event)
         app = _best(event.title, there) or _inside(event.title, there)

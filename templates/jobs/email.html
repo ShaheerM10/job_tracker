@@ -17,19 +17,22 @@
 
 {% if connection and not connection.lost %}
 <section class="panel mail-state"><div><h2>{{ connection.address }}</h2>
-  <p class="muted" role="status">{% if connection.problem %}{{ connection.problem }} {% if reading %}Some older emails are still to be read.{% endif %}{% elif reading %}Reading your email. The first time can take several minutes, and you can leave this page.{% else %}Last checked {{ connection.checked_at|timesince }} ago. Trackr checks when you visit, up to every 15 minutes.{% endif %}</p></div>
+  <p class="muted" role="status">{% if connection.problem %}{{ connection.problem }}{% elif reading %}Reading today's email. You can leave this page.{% else %}Last checked {{ connection.checked_at|timesince }} ago. Trackr checks when you visit, up to every 15 minutes.{% endif %}</p></div>
   <form method="post" class="actions">{% csrf_token %}{% if connection.problem %}<button class="btn btn-sm" name="action" value="connect">Connect again</button>{% endif %}<button class="btn btn-sm" name="action" value="disconnect">Disconnect</button></form></section>
 {% else %}
 <section class="panel"><h2>Connect your Gmail</h2>
   {% if connection %}<p class="field-error">{{ connection.problem }}</p>{% endif %}
-  <ul class="mail-points"><li>A confirmation email adds the job, unless you already track it.</li><li>If you track it yourself later, the two become one, with your resume.</li><li>A rejection changes the status, or adds the job as rejected if you don't track it. You can undo it here.</li>
+  <ul class="mail-points"><li>Trackr starts with today's email. Older ones are left alone.</li><li>A confirmation email adds the job, unless you already track it.</li><li>If you track it yourself later, the two become one, with your resume.</li><li>A rejection changes the status, or adds the job as rejected if you don't track it. You can undo it here.</li>
     <li>Trackr can only read, so it can't send or delete anything. It opens the emails that look like job applications, and keeps the company, job and date, not the email. <a href="{% url 'privacy' %}">Privacy</a></li></ul>
   {% if ready %}<form method="post">{% csrf_token %}<button class="btn btn-main" name="action" value="connect">Connect Gmail</button></form>
   {% else %}<p class="muted">Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to the server first.</p>{% endif %}</section>
 {% endif %}
 
 {% if events %}
-<section class="panel mail-found"><h2>Found in your email</h2>
+<section class="panel mail-found"><div class="panel-head"><h2>Found in your email</h2>{% if older %}
+    <details class="pop"><summary class="btn btn-sm">Undo {{ older }} from before {{ connection.first_day|date:"M j" }}</summary><form method="post" class="pop-box pop-wide">{% csrf_token %}
+      <p>This removes the applications Trackr added from emails older than the day you connected, and puts back the status of any it marked as rejected. Ones you've added a resume to stay.</p>
+      <button class="btn btn-main btn-sm" name="action" value="undo_older">Undo {{ older }}</button></form></details>{% endif %}</div>
   {% for e in events %}
   <form method="post" class="mail-row">{% csrf_token %}<input type="hidden" name="event" value="{{ e.pk }}">
     <div><b>{% if e.application %}<a href="{% url 'application_detail' e.application.pk %}">{{ e.application.job_title }}</a>{% else %}{{ e.title|default:"Job not named" }}{% endif %}</b><span class="muted">{{ e.company|default:"Company not named" }}, {{ e.day|date:"M j" }}</span></div>

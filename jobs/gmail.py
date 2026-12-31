@@ -30,7 +30,6 @@ TOKEN = 'https://oauth2.googleapis.com/token'
 EVERY = timedelta(minutes=15)
 LONGEST = timedelta(minutes=15)  # one reading; the rest is left for the next
 GAP = .25  # seconds between emails, as Gmail limits how many can be opened a minute
-BACK = 200  # days of older rejections to read, once
 
 NOT = ' -in:sent -in:drafts -in:chats -subject:"job alert"'
 REPLIES = ('("moving forward" OR "move forward" OR "not selected" OR "other candidates" OR "not to proceed" OR "not be proceeding" OR '
@@ -79,7 +78,7 @@ def answer(session, params, back_to, user, zone):
     address = _get('profile', found['access_token']).get('emailAddress', '')
     return MailConnection.objects.update_or_create(user=user, defaults={
         'address': address[:254], 'key': _box().encrypt(found['refresh_token'].encode()).decode(), 'zone': zone, 'checked_at': None, 'busy_until': None,
-        'older': '', 'problem': '', 'lost': False})[0]
+        'problem': '', 'lost': False})[0]
 
 
 def disconnect(connection):
@@ -133,34 +132,35 @@ def _text(part, kind):
     return next(filter(None, (_text(p, kind) for p in part.get('parts') or [])), '')
 
 
-def _message(number, access, zone, old):
+def _message(number, access, zone):
     time.sleep(GAP)
     found = _get(f'messages/{number}', access, format='full')
     if not found:  # deleted since
         return None
     part = found.get('payload') or {}
     heads = {h['name'].lower(): h['value'] for h in part.get('headers') or []}
-    return {'id': number, 'old': old, 'from': heads.get('from', ''), 'subject': heads.get('subject', ''),
+    return {'id': number, 'from': heads.get('from', ''), 'subject': heads.get('subject', ''),
             'day': datetime.fromtimestamp(int(found['internalDate']) / 1000, zone).date().isoformat(),
             'text': _text(part, 'text/plain') or _text(part, 'text/html') or html.unescape(found.get('snippet', ''))}
 
 
 # ── Reading ──────────────────────────────────────────────────
-def _take(user, numbers, access, zone, old=False):
+def _take(user, numbers, access, zone):
     known = set(MailEvent.objects.filter(user=user, message_id__in=numbers).values_list('message_id', flat=True))
-    found = [m for m in (_message(n, access, zone, old) for n in numbers if n not in known) if m]
+    found = [m for m in (_message(n, access, zone) for n in numbers if n not in known) if m]
     for m in sorted(found, key=lambda m: m['day']):
         mail.receive(user, m)
 
 
 def read(connection):
-    """Read what is new since last time, then older rejections if that hasn't been finished."""
-    began, now = time.monotonic(), timezone.now()
+    """Read what is new since last time. The first time, that is from the start of the day it was connected."""
+    now = timezone.now()
     try:
-        mail.settle(connection.user)
+        mail.settle(connection.user, connection.first_day)
         zone = ZoneInfo(connection.zone or 'UTC')
         access = _token(grant_type='refresh_token', refresh_token=_box().decrypt(connection.key.encode()).decode())['access_token']
-        since = connection.checked_at - timedelta(hours=1) if connection.checked_at else now - timedelta(days=3)
+        first = datetime.combine(connection.first_day, datetime.min.time(), zone)
+        since = max(first, connection.checked_at - timedelta(hours=1)) if connection.checked_at else first
         page, numbers = '', []
         while True:
             found = _get('messages', access, q=f'({APPLIED} OR {REPLIES}) after:{int(since.timestamp())}{NOT}', maxResults=100, **({'pageToken': page} if page else {}))
@@ -172,12 +172,6 @@ def read(connection):
             _take(connection.user, numbers[i:i + 25], access, zone)
         connection.checked_at, connection.problem = now, ''
         connection.save(update_fields=['checked_at', 'problem'])
-        while connection.older != 'done' and time.monotonic() - began < LONGEST.total_seconds() * .5:
-            found = _get('messages', access, q=f'{REPLIES} older_than:3d newer_than:{BACK}d{NOT}', maxResults=25,
-                         **({'pageToken': connection.older} if connection.older else {}))
-            _take(connection.user, [m['id'] for m in found.get('messages') or []], access, zone, old=True)
-            connection.older = found.get('nextPageToken') or 'done'
-            connection.save(update_fields=['older'])
     except InvalidToken:
         connection.problem, connection.lost = 'The saved connection can no longer be opened. Connect it again.', True
     except Problem as e:
@@ -190,7 +184,7 @@ def read(connection):
 def _due(connections):
     now = timezone.now()
     return connections.filter(Q(busy_until=None) | Q(busy_until__lt=now), lost=False).filter(
-        Q(checked_at=None) | Q(checked_at__lt=now - EVERY) | ~Q(older='done'))
+        Q(checked_at=None) | Q(checked_at__lt=now - EVERY))
 
 
 def read_due():
