@@ -17,9 +17,8 @@ import os
 import json
 from .models import ApplyClick, BoardJob, JobApplication, MailConnection, MailEvent, Resume, TailoredResume
 from .forms import JobApplicationForm
-from . import ats_check, boards, company_size, feeds, job_search, mail, resume_match
+from . import ats_check, boards, company_size, feeds, gmail, job_search, mail, resume_match
 from .apply_links import clean_link
-from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from zoneinfo import ZoneInfo
 import django.utils.timezone as dj_tz
@@ -33,6 +32,7 @@ def landing(request):
 
 @login_required
 def dashboard(request):
+    gmail.read_in_background(request.user)
     from django.db.models.functions import TruncDay
 
     apps = JobApplication.objects.filter(user=request.user)
@@ -192,6 +192,7 @@ def dashboard(request):
 
 @login_required
 def application_list(request):
+    gmail.read_in_background(request.user)
     apps = JobApplication.objects.filter(user=request.user).order_by('-applied_date', '-id')
     status_filter = request.GET.get('status', '')
     search = request.GET.get('search', '').strip()
@@ -229,6 +230,7 @@ def application_list(request):
 @login_required
 def find_jobs(request):
     boards.collect_in_background()
+    gmail.read_in_background(request.user)
     links = _tracked(request.user).exclude(job_link=None).exclude(job_link='')
     return render(request, 'jobs/find.html', {
         'countries': job_search.COUNTRIES,
@@ -476,69 +478,57 @@ def find_jobs_applied(request):
     return JsonResponse({'ok': True})
 
 
+def privacy(request):
+    return render(request, 'jobs/privacy.html', {'contact': os.environ.get('CONTACT_EMAIL', '')})
+
+
 @login_required
 def email_tracking(request):
     """Connect Gmail, and see what was found in it."""
-    connection, script = MailConnection.objects.filter(user=request.user).first(), ''
+    connection = MailConnection.objects.filter(user=request.user).first()
     if request.method == 'POST':
         action = request.POST.get('action')
-        if action == 'connect':
-            token = mail.connect(request.user)
-            connection = MailConnection.objects.get(user=request.user)
-            source = (settings.BASE_DIR / 'jobs' / 'gmail_script.js').read_text(encoding='utf-8')
-            script = source.replace('TRACKR_URL', request.build_absolute_uri(reverse('email_in'))).replace('TRACKR_KEY', token)
-        else:
-            if action == 'disconnect':
-                MailConnection.objects.filter(user=request.user).delete()
-                messages.success(request, 'Gmail is disconnected. The script turns itself off the next time it runs.')
-            event = MailEvent.objects.filter(user=request.user, pk=request.POST.get('event') if request.POST.get('event', '').isdigit() else 0).first()
-            if event and action == 'undo':
-                mail.undo(event)
-                messages.success(request, 'Undone.')
-            elif event and action == 'dismiss' and event.result in ('choose', 'unmatched'):
-                event.result = 'undone'
-                event.save(update_fields=['result'])
-            elif event and action == 'choose' and event.result == 'choose':
-                app = next((a for a in mail.options(event) if str(a.pk) == request.POST.get('application')), None)
-                if app:
-                    mail.choose(event, app)
-                    messages.success(request, f'{app.job_title} at {app.company} is marked as rejected.')
-                else:
-                    messages.error(request, 'Pick which application it was.')
-            return redirect('email_tracking')
+        if action == 'connect' and gmail.ready():
+            return redirect(gmail.ask(request.session, request.build_absolute_uri(reverse('email_connected')), request.user.email))
+        if action == 'disconnect' and connection:
+            gmail.disconnect(connection)
+            messages.success(request, 'Gmail is disconnected. Trackr can no longer read it.')
+        event = MailEvent.objects.filter(user=request.user, pk=request.POST.get('event') if request.POST.get('event', '').isdigit() else 0).first()
+        if event and action == 'undo':
+            mail.undo(event)
+            messages.success(request, 'Undone.')
+        elif event and action == 'dismiss' and event.result in ('choose', 'unmatched'):
+            event.result = 'undone'
+            event.save(update_fields=['result'])
+        elif event and action == 'choose' and event.result == 'choose':
+            app = next((a for a in mail.options(event) if str(a.pk) == request.POST.get('application')), None)
+            if app:
+                mail.choose(event, app)
+                messages.success(request, f'{app.job_title} at {app.company} is marked as rejected.')
+            else:
+                messages.error(request, 'Pick which application it was.')
+        return redirect('email_tracking')
+    gmail.read_in_background(request.user)
     events = list(MailEvent.objects.filter(user=request.user).exclude(result='undone').select_related('application'))
     ask = [e for e in events if e.result == 'choose']
     for e in ask:
         e.options = mail.options(e)
-    response = render(request, 'jobs/email.html', {
-        'connection': connection, 'script': script, 'ask': ask, 'events': [e for e in events if e.result != 'choose'][:40],
-        'manifest': json.dumps({
-            'timeZone': request.session.get('timezone') or 'America/Los_Angeles', 'runtimeVersion': 'V8', 'exceptionLogging': 'STACKDRIVER',
-            'dependencies': {'enabledAdvancedServices': [{'userSymbol': 'Gmail', 'version': 'v1', 'serviceId': 'gmail'}]},
-            'oauthScopes': ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/script.external_request',
-                            'https://www.googleapis.com/auth/script.scriptapp'],
-        }, indent=2),
+    return render(request, 'jobs/email.html', {
+        'connection': connection, 'ready': gmail.ready(), 'ask': ask, 'events': [e for e in events if e.result != 'choose'][:40],
+        'reading': bool(connection and not connection.problem and (connection.checked_at is None or connection.older != 'done')),
     })
-    if script:
-        response['Cache-Control'] = 'no-store'
-    return response
 
 
-@csrf_exempt
-@require_POST
-def email_in(request):
-    """Where the script in someone's Google account sends the emails it finds."""
-    connection = mail.connection_for(request.headers.get('Authorization'))
-    if not connection:
-        return JsonResponse({'error': 'Not connected.'}, status=401)
+@login_required
+def email_connected(request):
+    """Where Google sends people back to."""
     try:
-        found = json.loads(request.body)['messages']
-        assert isinstance(found, list) and len(found) <= 50 and all(isinstance(m, dict) for m in found)
-    except (ValueError, KeyError, TypeError, AssertionError):
-        return JsonResponse({'error': 'Not understood.'}, status=400)
-    events = [mail.receive(connection.user, m) for m in sorted(found, key=lambda m: str(m.get('day')))]
-    MailConnection.objects.filter(pk=connection.pk).update(last_seen=timezone.now())
-    return JsonResponse({'ok': True, 'used': sum(e is not None for e in events)})
+        connection = gmail.answer(request.session, request.GET, request.build_absolute_uri(reverse('email_connected')), request.user,
+                                  request.session.get('timezone') or 'America/Los_Angeles')
+        messages.success(request, f'{connection.address} is connected.')
+    except gmail.Problem as e:
+        messages.error(request, str(e))
+    return redirect('email_tracking')
 
 
 @login_required

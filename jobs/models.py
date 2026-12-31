@@ -164,11 +164,17 @@ class FileRead(models.Model):
 
 
 class MailConnection(models.Model):
-    """Lets the script in someone's Google account send Trackr their application emails, and nothing else."""
+    """Someone's Gmail, which Trackr may read. See jobs/gmail.py."""
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='mail_connection')
-    token_hash = models.CharField(max_length=64, unique=True)
+    address = models.CharField(max_length=254, blank=True)
+    key = models.TextField()  # Google's refresh token, encrypted
+    zone = models.CharField(max_length=60, blank=True)
+    checked_at = models.DateTimeField(blank=True, null=True)
+    busy_until = models.DateTimeField(blank=True, null=True)  # being read now
+    older = models.CharField(max_length=200, blank=True)  # how far through older emails, or 'done'
+    problem = models.CharField(max_length=200, blank=True)
+    lost = models.BooleanField(default=False)  # has to be connected again
     created_at = models.DateTimeField(auto_now_add=True)
-    last_seen = models.DateTimeField(blank=True, null=True)
 
     def __str__(self):
         return self.user.email

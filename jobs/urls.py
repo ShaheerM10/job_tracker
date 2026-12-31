@@ -3,6 +3,7 @@ from . import views
 
 urlpatterns = [
     path('', views.landing, name='landing'),
+    path('privacy/', views.privacy, name='privacy'),
     path('dashboard/', views.dashboard, name='dashboard'),
     path('find-jobs/', views.find_jobs, name='find_jobs'),
     path('find-jobs/search/', views.find_jobs_search, name='find_jobs_search'),
@@ -39,7 +40,7 @@ urlpatterns = [
     path('api/scrape/',        views.api_scrape,       name='api_scrape'),
     path('api/auth/extension-token/', views.api_extension_token, name='api_extension_token'),
     path('email/', views.email_tracking, name='email_tracking'),
-    path('email/in/', views.email_in, name='email_in'),
+    path('email/connected/', views.email_connected, name='email_connected'),
     path('settings/', views.user_settings, name='user_settings'),
 ]
 # Already imported views above

@@ -15,7 +15,7 @@ from django.db import connection
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from . import boards, company_size, feeds, job_search, mail, resume_match, stapply, views
+from . import boards, company_size, feeds, gmail, job_search, mail, resume_match, stapply, views
 from .apply_links import best_link, platform
 from .companies import tier
 from .places import countries_in
@@ -1147,14 +1147,12 @@ class MailTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user('a', 'a@example.com', 'pw')
         self.client.force_login(self.user)
-        self.key = mail.connect(self.user)
         self.n = 0
 
-    def send(self, text, company='Amazon', title='Data Engineer', days=0, key=None, subject='Your application', **more):
+    def send(self, text, company='Amazon', title='Data Engineer', days=0, subject='Your application', **more):
         self.n += 1
-        body = {'messages': [{'id': f'm{self.n}', 'from': f'{company} Careers <no-reply@greenhouse-mail.io>', 'subject': subject,
-                              'text': text.format(c=company, t=title), 'day': str(date.today() - timedelta(days=days)), **more}]}
-        return self.client.post(reverse('email_in'), json.dumps(body), content_type='application/json', headers={'Authorization': f'Bearer {key or self.key}'})
+        return mail.receive(self.user, {'id': f'm{self.n}', 'from': f'{company} Careers <no-reply@greenhouse-mail.io>', 'subject': subject,
+                                        'text': text.format(c=company, t=title), 'day': str(date.today() - timedelta(days=days)), **more})
 
     def track(self, title='Data Engineer', company='Amazon', days=0, **more):
         return JobApplication.objects.create(user=self.user, job_title=title, company=company, applied_date=date.today() - timedelta(days=days), **more)
@@ -1184,7 +1182,7 @@ class MailTests(TestCase):
             self.assertIsNone(mail.read(subject, 'X <x@x.com>', text), subject)
 
     def test_adds_what_is_not_tracked(self):
-        self.assertEqual(self.send(GOT_IT).json(), {'ok': True, 'used': 1})
+        self.assertEqual(self.send(GOT_IT).result, 'added')
         app = JobApplication.objects.get()
         self.assertEqual((app.job_title, app.company, app.from_email, bool(app.resume)), ('Data Engineer', 'Amazon', True, False))
         self.assertContains(self.client.get(reverse('application_list')), 'From email')
@@ -1275,23 +1273,138 @@ class MailTests(TestCase):
         self.send(GOT_IT)
         self.assertEqual(self.apps(), [])
 
-    def test_key(self):
-        self.assertEqual(self.send(GOT_IT, key='wrong').status_code, 401)
-        self.assertFalse(MailConnection.objects.filter(token_hash=self.key).exists())
-        page = self.act('connect')
-        self.assertContains(page, 'http://testserver/email/in/')
-        self.assertNotContains(page, 'TRACKR_KEY')
-        self.assertEqual(self.send(GOT_IT).status_code, 401)  # the old one stops working
-        self.act('disconnect')
-        self.assertFalse(MailConnection.objects.exists())
-
-    def test_bad_requests(self):
-        for body in ('x', '[]', '{"messages": 3}', '{"messages": [3]}'):
-            r = self.client.post(reverse('email_in'), body, content_type='application/json', headers={'Authorization': f'Bearer {self.key}'})
-            self.assertEqual(r.status_code, 400)
-
     def test_other_peoples_events(self):
         self.send(GOT_IT)
         self.client.force_login(User.objects.create_user('b', 'b@example.com', 'pw'))
         self.act('undo', event=MailEvent.objects.get().pk)
         self.assertEqual(len(self.apps()), 1)
+
+
+class Google:
+    """Stands in for Google's sign-in and Gmail."""
+
+    def __init__(self):
+        self.messages, self.scope, self.refuse, self.status, self.asked = {}, gmail.SCOPE, '', 200, []
+
+    def add(self, number, text, days=0, sender='Amazon <a@amazon.jobs>', kind='text/plain'):
+        import base64
+        self.messages[number] = {'internalDate': str(int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp() * 1000)), 'days': days, 'payload': {
+            'mimeType': 'multipart/alternative', 'headers': [{'name': 'From', 'value': sender}, {'name': 'Subject', 'value': 'Your application'}],
+            'parts': [{'mimeType': kind, 'body': {'data': base64.urlsafe_b64encode(text.encode()).decode().rstrip('=')}}]}}
+
+    def answer(self, body, status=200):
+        return Mock(status_code=status, text=json.dumps(body), json=lambda: body)
+
+    def post(self, url, data=None, **kwargs):
+        self.asked.append((url, data))
+        if self.refuse:
+            return self.answer({'error': self.refuse}, 400)
+        return self.answer({'access_token': 'short', 'refresh_token': 'long-lived', 'scope': self.scope})
+
+    def get(self, url, params=None, **kwargs):
+        self.asked.append((url, params))
+        if self.status != 200:
+            return self.answer({'error': {'status': 'accessNotConfigured'}}, self.status)
+        if url.endswith('/profile'):
+            return self.answer({'emailAddress': 'me@gmail.com'})
+        if url.endswith('/messages'):
+            old = 'older_than' in params['q']
+            every = [n for n, m in self.messages.items() if (m['days'] > 3) == old]
+            at = int(params.get('pageToken', 0))
+            more = {'nextPageToken': str(at + params['maxResults'])} if at + params['maxResults'] < len(every) else {}
+            return self.answer({'messages': [{'id': n} for n in every[at:at + params['maxResults']]], **more})
+        return self.answer(self.messages[url.rsplit('/', 1)[1]])
+
+
+@override_settings(GMAIL_CLIENT_ID='id', GMAIL_CLIENT_SECRET='secret')
+class GmailTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user('a', 'a@example.com', 'pw')
+        self.client.force_login(self.user)
+        self.google = Google()
+        for name in ('get', 'post'):
+            patcher = patch(f'jobs.gmail.requests.{name}', getattr(self.google, name))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = patch('jobs.gmail.time.sleep')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def connect(self, **answer):
+        from urllib.parse import parse_qs, urlparse
+        self.asked = parse_qs(urlparse(self.client.post(reverse('email_tracking'), {'action': 'connect'}).url).query)
+        return self.client.get(reverse('email_connected'), {'state': self.asked['state'][0], 'code': 'c', **answer}, follow=True)
+
+    def test_privacy_page_is_public(self):
+        self.client.logout()
+        self.assertContains(self.client.get(reverse('privacy')), 'read-only')
+
+    def test_connects(self):
+        self.assertContains(self.connect(), 'me@gmail.com')
+        self.assertEqual((self.asked['scope'], self.asked['access_type'], self.asked['redirect_uri']),
+                         ([gmail.SCOPE], ['offline'], ['http://testserver/email/connected/']))
+        self.assertNotIn('long-lived', MailConnection.objects.get().key)
+
+    def test_not_connected(self):
+        self.assertContains(self.connect(code=''), 'permission was not given')
+        self.assertContains(self.connect(state='wrong'), 'Try again')
+        self.google.scope = 'openid'
+        self.assertContains(self.connect(), 'needs permission to read')
+        self.google.scope, self.google.status = gmail.SCOPE, 403
+        self.assertContains(self.connect(), 'Gmail API is turned off')
+        self.assertFalse(MailConnection.objects.exists())
+
+    def test_reads_new_and_older_once(self):
+        for company, days in (('Amazon', 60), ('Meta', 50)):
+            JobApplication.objects.create(user=self.user, job_title='Data Engineer', company=company, applied_date=date.today() - timedelta(days=days))
+        self.google.add('new', GOT_IT.format(c='Stripe', t='Data Analyst'), sender='Stripe <x@stripe.com>')
+        self.google.add('html', '<p>' + NO.format(c='Meta', t='Data Engineer') + '</p>', sender='Meta <x@meta.com>', kind='text/html')
+        for i in range(30):
+            self.google.add(f'x{i}', 'Unfortunately the sale has ended', days=9)
+        self.google.add('old', NO.format(c='Amazon', t='Data Engineer'), days=40)
+        self.google.add('old-yes', GOT_IT.format(c='Uber', t='Data Engineer'), days=40)
+        self.connect()
+        gmail.read_due()
+        self.assertEqual(sorted(JobApplication.objects.values_list('company', 'status')), [('Amazon', 'rejected'), ('Meta', 'rejected'), ('Stripe', 'applied')])
+        connection = MailConnection.objects.get()
+        self.assertEqual((connection.older, connection.problem, connection.busy_until), ('done', '', None))
+        self.google.asked = []
+        gmail.read_due()
+        self.assertEqual(self.google.asked, [])  # not due for another 15 minutes
+        self.assertContains(self.client.get(reverse('email_tracking')), 'Last checked')
+
+    def test_passing_problem_is_tried_again(self):
+        self.connect()
+        self.google.status = 500
+        gmail.read_due()
+        connection = MailConnection.objects.get()
+        self.assertEqual((connection.checked_at, connection.lost), (None, False))
+        self.google.status = 200
+        self.google.add('new', GOT_IT.format(c='Amazon', t='Data Analyst'))
+        gmail.read_due()
+        self.assertEqual((JobApplication.objects.count(), MailConnection.objects.get().problem), (1, ''))
+
+    def test_lost_permission(self):
+        self.connect()
+        self.google.refuse = 'invalid_grant'
+        gmail.read_due()
+        self.assertContains(self.client.get(reverse('email_tracking')), 'Connect it again')
+        self.google.asked = []
+        gmail.read_due()
+        self.assertEqual(self.google.asked, [])
+        self.google.refuse = ''
+        self.connect()
+        self.assertFalse(MailConnection.objects.get().lost)
+
+    def test_one_reader_at_a_time(self):
+        self.connect()
+        MailConnection.objects.update(busy_until=datetime.now(timezone.utc) + timedelta(minutes=5))
+        self.google.asked = []
+        gmail.read_due()
+        self.assertEqual(self.google.asked, [])
+
+    def test_disconnect(self):
+        self.connect()
+        self.client.post(reverse('email_tracking'), {'action': 'disconnect'})
+        self.assertFalse(MailConnection.objects.exists())
+        self.assertEqual(self.google.asked[-1], ('https://oauth2.googleapis.com/revoke', {'token': 'long-lived'}))

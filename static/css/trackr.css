@@ -236,10 +236,10 @@ ul, ol { list-style: none; padding: 0; }
 
 /* Email tracking */
 .from-mail { display: block; font-size: .875rem; color: var(--ink-2); margin-top: 2px; } .tools-link { font-size: .9375rem; font-weight: 600; white-space: nowrap; }
-.mail-ask, .mail-found, .mail-steps, .mail-state { margin-bottom: 16px; } .mail-found { margin-top: 16px; }
+.mail-ask, .mail-found, .mail-state { margin-bottom: 16px; } .mail-found { margin-top: 16px; }
 .mail-state { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; } .mail-state .actions { display: flex; gap: 10px; margin: 0; }
 .mail-row { display: flex; align-items: center; gap: 14px; padding: 13px 0; border-bottom: 1px solid var(--line); } .mail-row:last-child { border: 0; padding-bottom: 0; }
 .mail-row > div { flex: 1; min-width: 0; } .mail-row > div > * { display: block; overflow-wrap: anywhere; } .mail-row .form-select { flex: 0 1 330px; min-width: 0; } .mail-what { font-size: .9375rem; font-weight: 600; }
 .mail-points { margin: 14px 0 20px; padding-left: 20px; list-style: disc; display: grid; gap: 8px; max-width: 70ch; }
-.mail-steps ol { margin: 18px 0 22px; padding-left: 22px; list-style: decimal; display: grid; gap: 22px; } .mail-steps li p { max-width: 75ch; margin-bottom: 10px; } .mail-steps .code { font: .8125rem/1.5 ui-monospace, Menlo, monospace; margin-top: 10px; }
 @media (max-width: 640px) { .mail-row { flex-wrap: wrap; } .mail-row > div, .mail-row .form-select { flex: 1 1 100%; } }
+.privacy { max-width: 760px; margin: 0 auto 60px; } .privacy h2 { margin: 28px 0 8px; font-size: 1.25rem; } .privacy ul { padding-left: 20px; list-style: disc; display: grid; gap: 8px; } .privacy p + p { margin-top: 10px; }

@@ -1,12 +1,9 @@
 """Applications and rejections found in a user's email.
 
-A small script in the user's own Google account sends the emails that look like one or the other (see gmail_script.js).
-This reads them with keywords, works out the company and job, and matches them to what is already tracked. The email itself
+gmail.py fetches the emails that look like one or the other. This reads them with keywords, works out the company and job, and matches them to what is already tracked. The email itself
 isn't kept, only what was understood from it.
 """
-import hashlib
 import re
-import secrets
 from datetime import date, timedelta
 
 from django.db import transaction
@@ -14,29 +11,12 @@ from django.utils import timezone
 
 from . import feeds
 from .job_search import same_company
-from .models import ApplyClick, Board, BoardJob, JobApplication, MailConnection, MailEvent
+from .models import ApplyClick, Board, BoardJob, JobApplication, MailEvent
 
 OPEN = ['applied', 'screening', 'interview', 'technical']
 NO_TITLE = 'Job title not in the email'
 BEFORE = timedelta(days=30)  # how long after applying a confirmation can come
 SAME = .5  # how alike two titles must be
-
-
-# ── The connection ───────────────────────────────────────────
-def _hash(token):
-    return hashlib.sha256(token.encode()).hexdigest()
-
-
-def connect(user):
-    """A new key for the user's script. Only a fingerprint is saved, so it can't be shown again."""
-    token = secrets.token_urlsafe(32)
-    MailConnection.objects.update_or_create(user=user, defaults={'token_hash': _hash(token), 'last_seen': None})
-    return token
-
-
-def connection_for(header):
-    kind, _, token = (header or '').partition(' ')
-    return MailConnection.objects.select_related('user').filter(token_hash=_hash(token)).first() if kind == 'Bearer' and token else None
 
 
 # ── Reading an email ─────────────────────────────────────────

@@ -71,6 +71,10 @@ Town names are from [GeoNames](https://www.geonames.org) (CC BY 4.0).
 
 ## Email tracking
 
-Account menu > Email tracking adds applications and marks rejections from emails in Gmail. A read-only script in the user's own Google
-account (`jobs/gmail_script.js`) sends the likely ones to `/email/in/` every 15 minutes, and `jobs/mail.py` reads them by keyword and
-matches them. Trackr keeps the company, job title and date, not the email.
+Account menu > Email tracking connects Gmail, read-only. `jobs/gmail.py` fetches the emails that look like job applications when the user visits,
+at most every 15 minutes, and `jobs/mail.py` reads them by keyword, adds missing applications and marks rejections. Trackr keeps the company,
+job title and date, not the email.
+
+It uses the same Google project as signing in (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`), or its own (`GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`).
+In Google Cloud, turn on the Gmail API, add `https://<your site>/email/connected/` as an authorized redirect URI and publish the app, as a
+connection made while it is in Testing ends after 7 days. Until Google verifies the app, people see a warning and at most 100 can connect.
