@@ -228,3 +228,14 @@ a.deal:hover { transform: translateY(-2px); box-shadow: var(--lift); } .deal[dra
 .co-list .check { padding: 8px; border-radius: 7px; } .co-list .check:hover { background: var(--soft); } .co-list .check span { flex: 1; min-width: 0; overflow-wrap: anywhere; } .co-list small { color: var(--ink-2); } .co-list > p { padding: 0 8px; }
 #coLabel { max-width: 220px; overflow: hidden; text-overflow: ellipsis; display: block; line-height: 44px; }
 .list-note { padding: 14px 18px; background: var(--soft); color: var(--ink-2); font-size: .9375rem; } .list-note a { font-weight: 600; }
+
+/* Track popup */
+.ask { margin: auto; width: min(460px, calc(100vw - 32px)); border: 0; border-radius: 14px; padding: 26px; background: #fff; color: var(--ink); box-shadow: 0 30px 60px -20px rgba(20,35,29,.45); }
+.ask::backdrop { background: rgba(20,35,29,.45); }
+.ask h2 { font-size: 1.375rem; margin-bottom: 4px; }
+.ask-list { display: grid; gap: 8px; margin: 18px 0; }
+.ask-row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 9px; cursor: pointer; } .ask-row:hover { background: var(--bg); } .ask-row:has(:checked) { border-color: var(--green); background: #E9EEEB; }
+.ask-row input { width: 18px; height: 18px; flex-shrink: 0; accent-color: var(--green); } .ask-row > span { display: grid; min-width: 0; } .ask-row b { overflow-wrap: anywhere; }
+.ask .actions { display: flex; gap: 10px; margin-top: 18px; }
+.saved:empty { display: none; } .saved { margin: 14px 0 0; font-weight: 600; }
+@media (max-width: 640px) { .look-top { flex-wrap: wrap; } .look-top .look-co, .look-top .look-go { flex: 1 1 100%; } .look-go .btn { flex: 1 1 auto; } }

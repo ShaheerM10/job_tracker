@@ -50,6 +50,17 @@
   <article class="look" id="look" aria-label="Job details" hidden></article>
 </div>
 
+<dialog class="ask" id="ask" aria-labelledby="askTitle">
+  <form id="askForm">
+    <h2 id="askTitle">Which resume did you use?</h2>
+    <p class="muted" id="askJob"></p>
+    <div class="ask-list" id="askList" role="radiogroup" aria-labelledby="askTitle"></div>
+    <input type="file" id="askFile" accept=".pdf,.doc,.docx" hidden>
+    <p class="field-error" id="askError" role="alert" hidden></p>
+    <div class="actions"><button class="btn btn-main" id="askSave">Track job</button><button type="button" class="btn" id="askCancel">Cancel</button></div>
+  </form>
+</dialog>
+
 {{ tracked_links|json_script:"tracked-links" }}
 {{ resume.filename|default_if_none:""|json_script:"resume-name" }}
 {{ resume.years|json_script:"resume-years-value" }}
@@ -289,6 +300,59 @@
     if (state.jobs.includes(job)) { if (state.open === job.id) open(job); if (data.job) addMatches(); }
   }
 
+  function isTracked(job) { return !!job.saved || !!job.link && tracked.has(job.link); }
+
+  // Track: ask which resume was used, then save without leaving the page.
+  var asking = null;
+  function ask(job) {
+    asking = job;
+    var saved = resume && resume.file, name = 'askWhich';
+    $('askJob').textContent = job.title + ' at ' + job.company;
+    $('askError').hidden = true; $('askFile').value = '';
+    var options = [job.tailored && ['tailored', job.tailored.filename, 'Tailored to this job'],
+                   saved && ['saved', resume.filename, 'Your usual resume'],
+                   ['new', 'Upload a different one', 'PDF, DOC or DOCX'], ['none', 'No resume', '']].filter(Boolean);
+    $('askList').replaceChildren.apply($('askList'), options.map(function(o, i) {
+      var l = el('label', 'ask-row'), r = el('input'), t = el('span');
+      r.type = 'radio'; r.name = name; r.value = o[0]; r.checked = !i && o[0] !== 'new';
+      t.append(el('b', '', o[1]), el('span', 'small muted', o[2]));
+      if (o[0] === 'new') r.addEventListener('click', function() { $('askFile').click(); });
+      l.append(r, t);
+      return l;
+    }));
+    busy(false);
+    $('ask').showModal();
+  }
+  function busy(on) { $('askSave').disabled = on; $('askSave').textContent = on ? 'Saving…' : 'Track job'; }
+  function askProblem(text) { $('askError').textContent = text; $('askError').hidden = false; }
+  $('askFile').addEventListener('change', function() {
+    var f = $('askFile').files[0], row = $('askList').querySelector('[value=new]');
+    row.nextSibling.firstChild.textContent = f ? f.name : 'Upload a different one';
+    $('askError').hidden = true;
+  });
+  $('askCancel').addEventListener('click', function() { $('ask').close(); });
+  $('ask').addEventListener('click', function(e) { if (e.target === $('ask')) $('ask').close(); });
+  $('askForm').addEventListener('submit', async function(e) {
+    e.preventDefault();
+    var job = asking, picked = $('askList').querySelector('input:checked');
+    if (!picked) return askProblem('Choose a resume, or No resume.');
+    if (picked.value === 'new' && !$('askFile').files[0]) { $('askFile').click(); return askProblem('Choose a file to upload.'); }
+    var fd = new FormData();
+    var fields = { choice: picked.value, id: job.id, job_link: job.link || '', job_title: job.title, company: job.company, location: job.location,
+      salary_range: job.salary_range, employment_type: job.employment_type, description: job.description };
+    Object.keys(fields).forEach(function(k) { fd.append(k, fields[k] || ''); });
+    if (picked.value === 'new') fd.append('resume', $('askFile').files[0]);
+    busy(true);
+    var data = await post('{% url "find_jobs_track" %}', fd).catch(function() { return { error: 'Could not reach the server.' }; });
+    busy(false);
+    if (data.error && !data.tracked) return askProblem(data.error);
+    if (job.link) tracked.add(job.link);
+    if (data.url) job.saved = { url: data.url, note: data.note };
+    store(sessionStorage, RESULTS, state);
+    $('ask').close();
+    if (state.open === job.id) open(job);
+  });
+
   function open(job, byUser) {
     complete(job);
     var look = $('look'), moved = state.open !== job.id;
@@ -298,12 +362,11 @@
     close.type = 'button'; close.addEventListener('click', shut);
     var top = el('div', 'look-top'), co = el('div', 'look-co'), go = el('div', 'look-go');
     co.append(logo(job), el('b', '', job.company));
-    var done = job.link && tracked.has(job.link);
+    var done = isTracked(job);
     var tr = el('button', 'btn', done ? 'Tracked' : 'Track');
     tr.type = 'button'; tr.disabled = !!done;
     tr.addEventListener('click', function() {
-      store(sessionStorage, 'track-job', job);
-      window.location.href = '{% url "add_application" %}?from=search' + (job.tailored ? '&tailored=' + job.tailored.pk : '');
+      ask(job);
     });
     go.append(tr);
     if (job.link) {
@@ -317,7 +380,10 @@
     side.append(glance(job));
     if (job.benefits.length) side.append(list('Benefits', job.benefits, 'perks'));
     cols.append(about(job), side);
-    look.replaceChildren(close, top, el('h2', '', job.title), el('p', 'muted', posted(job) + (job.seen_on ? '. We saw a copy on ' + job.seen_on + ', so check the location and that it is still open.' : '')),
+    var saved = el('p', 'saved');
+    saved.setAttribute('role', 'status');
+    if (job.saved) { var see = el('a', '', 'View application'); see.href = job.saved.url; saved.append(job.saved.note + ' ', see); }
+    look.replaceChildren(close, top, saved, el('h2', '', job.title), el('p', 'muted', posted(job) + (job.seen_on ? '. We saw a copy on ' + job.seen_on + ', so check the location and that it is still open.' : '')),
       tags([job.type_label, job.location, job.salary_range, setting(job)].filter(Boolean)), cols);
     look.hidden = false;
     if (moved) look.scrollTop = 0;
@@ -328,7 +394,7 @@
     $('look').classList.remove('open'); document.body.style.overflow = '';
     var h = document.querySelector('.hit[aria-pressed=true]'); if (h) h.focus();
   }
-  document.addEventListener('keydown', function(e) { if (e.key === 'Escape') shut(); });
+  document.addEventListener('keydown', function(e) { if (e.key === 'Escape' && !$('ask').open) shut(); });
 
   // "indeed.com, dice.com and 2 other sites"
   function sites(boards) {
@@ -605,7 +671,7 @@
   showDateInputs();
   setChosen($('f-companies').value.split('|').filter(Boolean));
   setResume({ filename: JSON.parse($('resume-name').textContent), years: JSON.parse($('resume-years-value').textContent), file: !!$('resume-has-file') });
-  // Coming back from Track shows the same results without using another request.
+  // Coming back to this page shows the same results without using another request.
   var last = read(sessionStorage, RESULTS);
   if (last && last.params) { state = last; addMatches(); addSizes(); }
   render(); noteFilters();

@@ -15,11 +15,11 @@ from django.db import connection
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from . import boards, company_size, feeds, job_search, resume_match, stapply
+from . import boards, company_size, feeds, job_search, resume_match, stapply, views
 from .apply_links import best_link, platform
 from .companies import tier
 from .places import countries_in
-from .models import AuthToken, Board, BoardJob, JobApplication, Resume
+from .models import AuthToken, Board, BoardJob, JobApplication, Resume, TailoredResume
 
 JOB = {
     'job_id': '1', 'job_title': 'React Developer', 'employer_name': 'Acme',
@@ -1086,3 +1086,52 @@ class DailyFileTests(Collected):
         with patch('jobs.stapply.requests.get', side_effect=requests.ConnectionError):
             stapply.update()
         self.assertEqual(len(self.file_jobs()), 1)
+
+
+@override_settings(MEDIA_ROOT=tempfile.mkdtemp())
+class TrackTests(TestCase):
+    """Saving a job from the popup on Find jobs."""
+
+    def setUp(self):
+        self.user = User.objects.create_user('a', 'a@example.com', 'pw')
+        self.client.force_login(self.user)
+        Resume.objects.create(user=self.user, filename='usual.pdf', text='SQL', file=SimpleUploadedFile('usual.pdf', b'usual'))
+
+    def track(self, choice, **more):
+        return self.client.post(reverse('find_jobs_track'), {'choice': choice, 'id': 'ashby-1', 'job_link': 'https://x.com/1?utm_source=a', 'job_title': 'Data Engineer',
+                                                             'company': 'Tesla', 'location': 'Fremont', 'employment_type': 'full_time', **more})
+
+    def attached(self):
+        app = JobApplication.objects.get(user=self.user)
+        return app.resume.read() if app.resume else None
+
+    def test_usual_resume(self):
+        data = self.track('saved').json()
+        app = JobApplication.objects.get()
+        self.assertEqual((data['note'], data['url']), ('Saved with usual.pdf.', reverse('application_detail', args=[app.pk])))
+        self.assertEqual((app.job_title, app.company, app.job_link, app.status, self.attached()), ('Data Engineer', 'Tesla', 'https://x.com/1', 'applied', b'usual'))
+
+    def test_new_resume_leaves_the_usual_one(self):
+        self.assertEqual(self.track('new', resume=SimpleUploadedFile('new.pdf', b'new')).json()['note'], 'Saved with new.pdf.')
+        self.assertEqual((self.attached(), Resume.objects.get().filename), (b'new', 'usual.pdf'))
+
+    def test_tailored_resume(self):
+        key = views._job_key('https://x.com/1')
+        TailoredResume.objects.create(user=self.user, job_key=key, filename='t.pdf', text='', file=SimpleUploadedFile('t.pdf', b'tailored'))
+        self.track('tailored')
+        self.assertEqual(self.attached(), b'tailored')
+
+    def test_no_resume_and_no_repeats(self):
+        self.assertEqual(self.track('none').json()['note'], 'Saved without a resume.')
+        self.assertIsNone(self.attached())
+        self.assertTrue(self.track('saved').json()['tracked'])
+        self.assertEqual(JobApplication.objects.count(), 1)
+
+    def test_bad_files(self):
+        for more in ({}, {'resume': SimpleUploadedFile('a.exe', b'x')}):
+            self.assertEqual(self.track('new', **more).status_code, 400)
+        self.assertFalse(JobApplication.objects.exists())
+
+    def test_long_values_are_cut(self):
+        self.track('none', job_title='x' * 400, location='y' * 900)
+        self.assertEqual(len(JobApplication.objects.get().location), 200)

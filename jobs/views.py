@@ -9,6 +9,7 @@ from django.db.models import Count, Q
 from django.db.models.functions import TruncMonth
 from django.utils import timezone
 from django.http import FileResponse, Http404, JsonResponse
+from django.urls import reverse
 from datetime import timedelta
 import hashlib
 import os
@@ -424,6 +425,38 @@ def find_jobs_tailored(request):
     tailored.filename, tailored.text = upload.name[:200], text
     tailored.file.save(upload.name, upload)
     return JsonResponse({'tailored': _tailored_json(tailored, needs)})
+
+
+@login_required
+@require_POST
+def find_jobs_track(request):
+    """Save a job from Find jobs as an application, with the resume picked in the popup."""
+    def text(name):
+        return request.POST.get(name, '').strip()[:JobApplication._meta.get_field(name).max_length]
+    link, choice = clean_link(request.POST.get('job_link')), request.POST.get('choice')
+    if link and JobApplication.objects.filter(user=request.user, job_link=link).exists():
+        return JsonResponse({'error': 'You already track this job.', 'tracked': True}, status=409)
+    upload = request.FILES.get('resume') if choice == 'new' else None
+    if choice == 'new' and (not upload or not upload.name.lower().endswith(('.pdf', '.doc', '.docx')) or upload.size > resume_match.MAX_BYTES):
+        return JsonResponse({'error': 'Choose a PDF, DOC or DOCX under 5 MB.'}, status=400)
+    form = JobApplicationForm({
+        **{name: text(name) for name in ('job_title', 'company', 'location', 'salary_range', 'employment_type')},
+        'job_link': link, 'description': request.POST.get('description', ''), 'status': 'applied', 'applied_date': timezone.localdate(),
+    }, {'resume': upload} if upload else None)
+    if not form.is_valid():
+        return JsonResponse({'error': 'This job could not be saved. Add it from Add application instead.'}, status=400)
+    source = None
+    if choice == 'tailored':
+        source = TailoredResume.objects.filter(user=request.user, job_key=_job_key(request.POST.get('job_link'), request.POST.get('id'))).first()
+    elif choice == 'saved':
+        source = Resume.objects.filter(user=request.user).exclude(file='').first()
+    app = form.save(commit=False)
+    app.user = request.user
+    app.save()
+    attached = upload.name if upload else source.filename if _attach_resume(app, source) else ''
+    note = f'Saved with {attached}.' if attached else (
+        "Saved, but your resume couldn't be attached. Upload it again under Resume added." if choice in ('saved', 'tailored') else 'Saved without a resume.')
+    return JsonResponse({'url': reverse('application_detail', args=[app.pk]), 'note': note})
 
 
 @login_required

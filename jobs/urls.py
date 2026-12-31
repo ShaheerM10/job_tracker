@@ -11,6 +11,7 @@ urlpatterns = [
     path('find-jobs/posting/<int:pk>/', views.find_jobs_posting, name='find_jobs_posting'),
     path('find-jobs/resume/', views.find_jobs_resume, name='find_jobs_resume'),
     path('find-jobs/ats/', views.find_jobs_ats, name='find_jobs_ats'),
+    path('find-jobs/track/', views.find_jobs_track, name='find_jobs_track'),
     path('find-jobs/tailored/', views.find_jobs_tailored, name='find_jobs_tailored'),
     path('find-jobs/match/', views.find_jobs_match, name='find_jobs_match'),
     path('find-jobs/company-sizes/', views.find_jobs_company_sizes, name='find_jobs_company_sizes'),

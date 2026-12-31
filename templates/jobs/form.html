@@ -80,15 +80,6 @@ function applyExtracted(data, opts) {
   return filled;
 }
 
-// Opened from Find Jobs: fill the form with the job that was picked.
-if (new URLSearchParams(location.search).get('from') === 'search') {
-  try {
-    const job = JSON.parse(sessionStorage.getItem('track-job'));
-    sessionStorage.removeItem('track-job');
-    if (job) applyExtracted(job, { url: job.link });
-  } catch (e) { /* nothing to fill in */ }
-}
-
 async function runExtract(payload, buttonEls) {
   const { btn, spinner, btnText, defaultBtnText } = buttonEls;
   const status = document.getElementById('scrapeStatus');
