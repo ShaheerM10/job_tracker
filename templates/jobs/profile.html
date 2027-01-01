@@ -1,0 +1,74 @@
+{% extends 'app_base.html' %}
+{% load static %}
+{% block title %}Profile | Trackr{% endblock %}
+{% block page_content %}
+<div class="me-page">
+  <header class="me-head">
+    <span class="me-photo">{% if photo %}<img src="{% url 'profile_photo' %}?v={{ photo }}" width="92" height="92" alt="">{% else %}{% firstof user.first_name.0 user.email.0 as initial %}{{ initial|upper }}{% endif %}</span>
+    <div><h1>{{ user.get_full_name|default:user.email }}</h1>{% if profile.headline or profile.location %}<p>{{ profile.headline }}{% if profile.headline and profile.location %} in {% endif %}{{ profile.location }}</p>{% endif %}
+      {% if profile.website %}<a class="me-site" href="{{ profile.website }}" target="_blank" rel="noopener noreferrer">{{ profile.site_name }}</a>{% endif %}</div>
+    <button type="button" class="btn" id="editAbout">Edit</button>
+  </header>
+  {% if blank %}
+  <section class="me-fill"><div><h2>{% if resume %}Start from your resume{% else %}Add your resume to start{% endif %}</h2><p>{% if resume %}Trackr can fill this in from {{ resume.filename }}. It sends the resume's text to Groq, without your email, phone or links.{% else %}Trackr can fill in your profile from it.{% endif %}</p></div>
+    {% if resume %}<form method="post" id="fillForm">{% csrf_token %}<button class="btn btn-main" name="action" value="fill">Fill in my profile</button></form>{% else %}<a class="btn btn-main" href="{% url 'resumes' %}">Add resume</a>{% endif %}</section>
+  {% endif %}
+  {% if profile.about %}<section class="me-part"><h2>About</h2><p class="me-about">{{ profile.about|linebreaksbr }}</p></section>{% endif %}
+  {% for section, heading, items in sections %}
+  <section class="me-part"><div class="me-top"><h2>{{ heading }}</h2><button type="button" class="link" data-add="{{ section }}" aria-label="Add to {{ heading }}">Add</button></div>
+    {% for i in items %}
+    <div class="me-item">{% if section == 'contact' %}<span class="me-when">{{ i.title }}</span><div><h3>{% if i.href %}<a href="{{ i.href }}" {% if i.href|slice:":4" == 'http' %}target="_blank" rel="noopener noreferrer"{% endif %}>{{ i.place|default:i.link }}</a>{% else %}{{ i.place }}{% endif %}</h3></div>
+      {% else %}<span class="me-when">{{ i.start }}{% if i.start and i.end %} — {% endif %}{{ i.end }}</span>
+      <div><h3>{% if i.link %}<a href="{{ i.link }}" target="_blank" rel="noopener noreferrer">{% endif %}{{ i.title }}{% if i.place %} at {{ i.place }}{% endif %}{% if i.link %}</a>{% endif %}</h3>{% if i.location %}<p>{{ i.location }}</p>{% endif %}{% if i.details %}<p>{{ i.details|linebreaksbr }}</p>{% endif %}</div>{% endif %}
+      <button type="button" class="link small" data-edit="{{ i.pk }}" aria-label="Edit {{ i.title }}">Edit</button></div>
+    {% endfor %}</section>
+  {% endfor %}
+  <section class="me-part"><h2>Add to your profile</h2><div class="me-adds">{% for section, button in adds %}<button type="button" class="pill" data-add="{{ section }}">{{ button }}</button>{% endfor %}</div></section>
+</div>
+
+<dialog class="ask" id="itemBox" aria-labelledby="itemTitle"><form method="post" class="me-form">{% csrf_token %}<input type="hidden" name="action" value="item"><input type="hidden" name="entry"><input type="hidden" name="section">
+  <h2 id="itemTitle"></h2>
+  <label><span class="label" id="titleLabel"></span><input class="form-input" name="title" maxlength="200" required></label>
+  <label><span class="label" id="placeLabel"></span><input class="form-input" name="place" maxlength="200"></label>
+  <div class="me-two" data-long><label><span class="label">From</span><input class="form-input" name="start" maxlength="20" placeholder="2023"></label><label><span class="label">To</span><input class="form-input" name="end" maxlength="20" placeholder="Now"></label></div>
+  <label data-long><span class="label">Location</span><input class="form-input" name="location" maxlength="120"></label>
+  <label data-long><span class="label">Details</span><textarea class="form-textarea" name="details" maxlength="1000" rows="3"></textarea></label>
+  <label data-long><span class="label">Link</span><input class="form-input" name="link" maxlength="500" placeholder="https://"></label>
+  <div class="actions"><button class="btn btn-main">Save</button><button type="button" class="btn" data-close>Cancel</button><button class="link me-remove" name="action" value="remove" formnovalidate>Remove</button></div></form></dialog>
+
+<dialog class="ask" id="aboutBox" aria-labelledby="aboutTitle"><form method="post" enctype="multipart/form-data" class="me-form">{% csrf_token %}<input type="hidden" name="action" value="about">
+  <h2 id="aboutTitle">Edit profile</h2>
+  <div class="me-two"><label><span class="label">First name</span><input class="form-input" name="first_name" maxlength="150" value="{{ user.first_name }}" required></label><label><span class="label">Last name</span><input class="form-input" name="last_name" maxlength="150" value="{{ user.last_name }}"></label></div>
+  <label><span class="label">Headline</span><input class="form-input" name="headline" maxlength="120" value="{{ profile.headline }}" placeholder="Data analyst"></label>
+  <label><span class="label">Location</span><input class="form-input" name="location" maxlength="120" value="{{ profile.location }}"></label>
+  <label><span class="label">Website</span><input class="form-input" name="website" maxlength="300" value="{{ profile.website }}"></label>
+  <label><span class="label">About</span><textarea class="form-textarea" name="about" maxlength="2000" rows="4">{{ profile.about }}</textarea></label>
+  <label><span class="label">Photo</span><input type="file" name="photo" accept="image/png,image/jpeg,image/webp"></label>
+  {% if photo %}<label class="check"><input type="checkbox" name="no_photo" value="1"> Remove my photo</label>{% endif %}
+  <div class="actions"><button class="btn btn-main">Save</button><button type="button" class="btn" data-close>Cancel</button></div></form></dialog>
+{{ items|json_script:"items" }}{{ labels|json_script:"labels" }}
+<script>
+(function() {
+  var items = JSON.parse(document.getElementById('items').textContent), labels = JSON.parse(document.getElementById('labels').textContent);
+  var box = document.getElementById('itemBox'), form = box.querySelector('form'), about = document.getElementById('aboutBox');
+  function show(section, pk) {
+    var item = pk ? items[pk] : {}, words = labels[section];
+    form.reset();
+    ['title', 'place', 'start', 'end', 'location', 'details', 'link'].forEach(function(n) { form.elements[n].value = item[n] || ''; });
+    form.elements.entry.value = pk || ''; form.elements.section.value = section;
+    document.getElementById('itemTitle').textContent = (pk ? 'Edit ' : 'Add ') + words.button.toLowerCase();
+    document.getElementById('titleLabel').textContent = words.title; document.getElementById('placeLabel').textContent = words.place;
+    form.elements.place.required = section === 'contact';
+    form.querySelectorAll('[data-long]').forEach(function(d) { d.hidden = section === 'contact'; });
+    form.querySelector('.me-remove').hidden = !pk;
+    box.showModal(); form.elements.title.focus();
+  }
+  document.querySelectorAll('[data-add]').forEach(function(b) { b.addEventListener('click', function() { show(b.dataset.add); }); });
+  document.querySelectorAll('[data-edit]').forEach(function(b) { b.addEventListener('click', function() { show(items[b.dataset.edit].section, b.dataset.edit); }); });
+  document.getElementById('editAbout').addEventListener('click', function() { about.showModal(); });
+  document.querySelectorAll('[data-close]').forEach(function(b) { b.addEventListener('click', function() { b.closest('dialog').close(); }); });
+  var fill = document.getElementById('fillForm');
+  if (fill) fill.addEventListener('submit', function() { var b = fill.querySelector('button'); setTimeout(function() { b.disabled = true; b.textContent = 'Reading your resume…'; }); });
+})();
+</script>
+{% endblock %}

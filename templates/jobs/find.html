@@ -58,13 +58,13 @@
   </form>
 </dialog>
 
-{{ tracked_links|json_script:"tracked-links" }}
+{{ tracked_links|json_script:"tracked-links" }}{{ saved_jobs|json_script:"saved-jobs" }}
 {{ resumes|json_script:"resumes" }}
 <script>
 (function() {
   var $ = function(id) { return document.getElementById(id); };
   var form = $('findForm');
-  var tracked = new Set(JSON.parse($('tracked-links').textContent));
+  var tracked = new Set(JSON.parse($('tracked-links').textContent)), kept = new Set(JSON.parse($('saved-jobs').textContent));
   var USER = '{{ user.pk }}';
   var FILTERS = 'find-filters-' + USER, RESULTS = 'find-results-v12-' + USER, VIEW = 'find-view-v2-' + USER;
   // What is on screen: the filters that were run, the jobs, and the next-page cursor.
@@ -129,6 +129,7 @@
     b.type = 'button'; b.dataset.id = job.id;
     b.setAttribute('aria-pressed', state.open === job.id);
     var foot = el('span', 'hit-foot');
+    if (isTracked(job)) foot.append(el('b', 'did', 'Applied'));
     foot.append(el(job.salary_range ? 'b' : 'span', '', job.salary_range || 'Pay not listed'), el('span', '', posted(job)));
     info.append(el('span', 'hit-title', job.title), el('span', 'hit-co', job.company),
                 el('span', 'hit-sub', [job.location, setting(job), job.platform].filter(Boolean).join(' · ')), foot);
@@ -139,15 +140,35 @@
     box.append(b, end);
     return box;
   }
-  // The bookmark tracks a job. It is filled in once the job is tracked.
+  // The bookmark keeps a job for later, and is filled in when it is kept.
+  function isKept(job) { return kept.has(job.link || job.id); }
   function mark(job) {
-    var on = isTracked(job), b = el('button', 'mark'), img = el('img');
+    var on = isKept(job), b = el('button', 'mark'), img = el('img');
     img.src = on ? "{% static 'img/icon-bookmark-on.svg' %}" : "{% static 'img/icon-bookmark.svg' %}";
     img.width = img.height = 29; img.alt = '';
-    b.type = 'button'; b.disabled = on; b.title = on ? 'Tracked' : 'Track this job';
-    b.setAttribute('aria-label', (on ? 'Tracked: ' : 'Track ') + job.title + ' at ' + job.company);
-    b.append(img); b.addEventListener('click', function() { ask(job); });
+    b.type = 'button'; b.title = on ? 'Saved. Click to remove' : 'Save for later';
+    b.setAttribute('aria-pressed', on); b.setAttribute('aria-label', 'Save ' + job.title + ' at ' + job.company);
+    b.append(img); b.addEventListener('click', function() { keep(job, !on); });
     return b;
+  }
+  async function keep(job, on) {
+    function send() {
+      var fd = new FormData(), fields = { on: on ? 1 : 0, id: job.id, job_link: job.link, job_title: job.title, company: job.company, location: job.location,
+        salary_range: job.salary_range, employment_type: job.employment_type, experience: experience(job), description: job.partial ? '' : job.description };
+      Object.keys(fields).forEach(function(k) { fd.append(k, fields[k] || ''); });
+      return post('{% url "save_job" %}', fd).catch(function() { return { error: 'Could not reach the server.' }; });
+    }
+    function show(now) { kept[now ? 'add' : 'delete'](job.link || job.id); remark(job); if (state.open === job.id) open(job); }
+    show(on);
+    var data = await send();
+    if (data.error) { show(!on); $('findError').textContent = data.error; $('findError').hidden = false; return; }
+    // Keep the description too, if the list came without it.
+    if (on && job.partial) { await complete(job); if (!job.partial && isKept(job)) send(); }
+  }
+  // Redraw one job's place in the list.
+  function remark(job) {
+    var old = Array.from(document.querySelectorAll('.hit')).find(function(h) { return h.dataset.id === job.id; });
+    if (old) old.parentElement.replaceWith(card(job));
   }
 
   // A resume tailored to the job counts instead of the usual one.
@@ -310,11 +331,14 @@
     return [bar, body];
   }
 
+  function experience(job) {
+    var n = (job.needs || {}).years, levels = { entry: 'Entry level', junior: 'Junior', mid: 'Mid level', senior: 'Senior', lead: 'Lead', executive: 'Executive', intern: 'Internship' };
+    return n ? n + (n === 1 ? ' year' : ' years') : levels[(job.seniority || '').toLowerCase()] || '';
+  }
   function glance(job) {
-    var dl = el('dl', 'strip'), n = job.needs || {};
-    var levels = { entry: 'Entry level', junior: 'Junior', mid: 'Mid level', senior: 'Senior', lead: 'Lead', executive: 'Executive', intern: 'Internship' };
+    var dl = el('dl', 'strip');
     [['Location', job.location], ['Salary', job.salary_range], ['Type', job.type_label],
-     ['Experience', n.years ? n.years + (n.years === 1 ? ' year' : ' years') : levels[(job.seniority || '').toLowerCase()]]].forEach(function(f) {
+     ['Experience', experience(job)]].forEach(function(f) {
       var box = el('div'); box.append(el('dt', '', f[0]), el('dd', '', f[1] || 'Not listed')); dl.append(box);
     });
     return dl;
@@ -323,8 +347,10 @@
   // Some systems list jobs without their descriptions, so get one when the job is opened.
   var loading = {}, failed = {};
   async function complete(job) {
-    if (!job.partial || loading[job.id] || failed[job.id]) return;
-    loading[job.id] = true;
+    if (!job.partial || failed[job.id]) return;
+    return loading[job.id] = loading[job.id] || fetchPosting(job);
+  }
+  async function fetchPosting(job) {
     var data = await fetch('/find-jobs/posting/' + job.id.split('-').pop() + '/').then(function(r) { return r.json(); }).catch(function() { return {}; });
     delete loading[job.id];
     if (data.job) { delete data.job.score; Object.assign(job, data.job); }
@@ -388,8 +414,7 @@
     if (data.url) job.saved = { url: data.url, note: data.note };
     store(sessionStorage, RESULTS, state);
     $('ask').close();
-    var old = Array.from(document.querySelectorAll('.hit')).find(function(h) { return h.dataset.id === job.id; });
-    if (old) old.nextSibling.querySelector('.mark').replaceWith(mark(job));
+    kept.delete(job.link || job.id); remark(job);
     if (state.open === job.id) open(job);
   });
 
@@ -415,6 +440,12 @@
     name.append(el('b', '', job.company), el('h2', '', job.title),
       el('p', '', [posted(job), setting(job), job.platform && 'On ' + (job.platform === 'Company site' ? 'the company site' : job.platform), job.seen_on && 'We saw a copy on ' + job.seen_on + ', so check it is still open'].filter(Boolean).join(' · ')));
     var done = isTracked(job);
+    if (!done) {
+      var later = el('button', 'btn', isKept(job) ? 'Saved' : 'Save');
+      later.type = 'button'; later.setAttribute('aria-pressed', isKept(job));
+      later.addEventListener('click', function() { keep(job, !isKept(job)); });
+      go.append(later);
+    }
     var tr = el('button', 'btn', done ? 'Tracked' : 'Track');
     tr.type = 'button'; tr.disabled = done;
     tr.addEventListener('click', function() { ask(job); });

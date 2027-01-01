@@ -1,7 +1,8 @@
 {% extends 'app_base.html' %}
 {% block title %}Applications | Trackr{% endblock %}
 {% block page_content %}
-<div class="page-head"><h1>Applications</h1><a class="tools-link" href="{% url 'email_tracking' %}">{% if mail_questions %}{{ mail_questions }} email{{ mail_questions|pluralize }} to check{% else %}Email tracking{% endif %}</a></div>
+<div class="page-head"><div><h1>Applications</h1>{% if overview %}<p>{% if overview.offers %}You have {{ overview.offers }} offer{{ overview.offers|pluralize }} and {{ overview.active }} more in progress.{% elif overview.active %}{{ overview.active }} of your {{ overview.total }} {{ overview.active|pluralize:"is,are" }} moving.{% else %}Replies often take a week or two.{% endif %}</p>{% endif %}</div><a class="tools-link" href="{% url 'email_tracking' %}">{% if mail_questions %}{{ mail_questions }} email{{ mail_questions|pluralize }} to check{% else %}Email tracking{% endif %}</a></div>
+{% if overview %}{% include 'jobs/dashboard.html' %}{% endif %}
 <form method="get" class="filters" id="listTools">
   <div class="query" role="search"><input type="search" name="search" aria-label="Search job, company or location" placeholder="Search your applications…" value="{{ search }}"><button id="findBtn" aria-label="Search" title="Search"></button></div>
   <div class="filter-set"><select name="status" class="pill{% if current_status %} on{% endif %}" aria-label="Status">{% for value, label, n in filters %}<option value="{{ value }}" {% if current_status == value %}selected{% endif %}>{{ label }} ({{ n }})</option>{% endfor %}</select>
@@ -38,7 +39,7 @@
 {% else %}
 <div class="panel empty">
   {% if search or current_status %}<h2>No matches</h2><p>Try another status or search word.</p><a href="{% url 'application_list' %}" class="btn">Show all applications</a>
-  {% else %}<h2>No applications yet</h2><p>Add one you've already sent, or search for a job to apply to.</p><div class="actions"><a href="{% url 'find_jobs' %}" class="btn btn-main">Find jobs</a><a href="{% url 'add_application' %}" class="btn">Add application</a></div>{% endif %}
+  {% else %}<h2>No applications yet</h2><p>{% if saved_count %}You have {{ saved_count }} saved job{{ saved_count|pluralize }} to apply to.{% else %}Add one you've already sent, or search for a job to apply to.{% endif %}</p><div class="actions">{% if saved_count %}<a href="{% url 'saved_jobs' %}" class="btn btn-main">See saved jobs</a>{% endif %}<a href="{% url 'find_jobs' %}" class="btn{% if not saved_count %} btn-main{% endif %}">Find jobs</a><a href="{% url 'add_application' %}" class="btn">Add application</a></div>{% endif %}
 </div>
 {% endif %}
 <div class="notice" id="notice" role="status"></div>

@@ -5,9 +5,9 @@
 <header class="wrap foot"><a href="{% url 'landing' %}"><img src="{% static 'img/logo-color.png' %}" alt="Trackr"></a></header>
 <main class="wrap"><article class="panel privacy">
   <h1>Privacy</h1>
-  <p class="muted">Last changed December 30, 2026</p>
+  <p class="muted">Last changed December 31, 2026</p>
   <h2>What Trackr keeps</h2>
-  <p>Your name and email address, the applications you track, their notes, and the resumes you upload. Trackr uses them to show you your job search and nothing else. It doesn't sell them or show ads.</p>
+  <p>Your name and email address, what you put on your profile, the jobs you save, the applications you track, their notes, and the resumes you upload. Trackr uses them to show you your job search and nothing else. It doesn't sell them or show ads.</p>
   <h2>If you connect Gmail</h2>
   <ul>
     <li>Trackr asks for read-only access. It can't send, change or delete email.</li>
@@ -19,12 +19,12 @@
   <p>Trackr's use of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener noreferrer">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
   <h2>Other services</h2>
   <ul>
-    <li>Checking a resume with AI sends its text and the job posting to Groq, without your email address, phone number or links. Filling in a job from a link or pasted text sends that posting to Groq.</li>
+    <li>Checking a resume with AI, or filling in your profile from it, sends its text and any job posting it is checked against to Groq, without your email address, phone number or links. Filling in a job from a link or pasted text sends that posting to Groq.</li>
     <li>Searching for jobs can send your search words to a job search service, without your name.</li>
     <li>Company logos come from the companies' websites and from Logo.dev, which is told the company's name. Some load straight from there, so it also sees your browser's address, as any site you visit does.</li>
     <li>The site and its database run on Railway.</li>
   </ul>
   <h2>Deleting your information</h2>
-  <p>You can delete applications and your resume at any time. To delete your account, write to the support address Google shows when you connect{% if contact %}, or to <a href="mailto:{{ contact }}">{{ contact }}</a>{% endif %}.</p>
+  <p>You can delete applications, saved jobs, resumes and your profile at any time. To delete your account, write to the support address Google shows when you connect{% if contact %}, or to <a href="mailto:{{ contact }}">{{ contact }}</a>{% endif %}.</p>
 </article></main>
 {% endblock %}

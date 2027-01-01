@@ -46,24 +46,23 @@ def format_checks(text):
     ]
 
 
-def _without_contact_details(text):
+def without_contact_details(text):
     text = re.sub(r'\S+@\S+', '[email]', text)
     text = re.sub(r'(?:https?://|www\.|linkedin\.com|github\.com)\S*', '[link]', text, flags=re.I)
     return re.sub(r'(?:\+?\d[\s().-]*){10,}', '[phone] ', text)
 
 
-def _ask(resume, title, company, description):
+def ask_ai(system, content, tokens=2000):
+    """Groq's answer to a prompt that asks for one JSON object."""
     key = os.environ.get('GROQ_API_KEY')
     if not key:
         raise AtsError('AI is not set up yet: GROQ_API_KEY is missing.')
-    # Trimmed to stay inside Groq's free limit of 8,000 tokens a minute.
-    content = f'JOB\n{title} at {company}\n{description[:8000]}\n\nRESUME\n{_without_contact_details(resume)[:9000]}'
     try:
         r = requests.post('https://api.groq.com/openai/v1/chat/completions', timeout=(5, 22),
                           headers={'Authorization': f'Bearer {key}'},
                           json={'model': MODEL, 'temperature': 0, 'seed': 1, 'reasoning_effort': 'low',
-                                'max_completion_tokens': 2000, 'response_format': {'type': 'json_object'},
-                                'messages': [{'role': 'system', 'content': PROMPT}, {'role': 'user', 'content': content}]})
+                                'max_completion_tokens': tokens, 'response_format': {'type': 'json_object'},
+                                'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': content}]})
     except requests.RequestException:
         raise AtsError('The AI took too long. Try again.')
     if r.status_code == 401:
@@ -72,8 +71,19 @@ def _ask(resume, title, company, description):
         raise AtsError("The AI's free limit was reached. Wait a minute and try again.")
     try:
         reply = json.loads(r.json()['choices'][0]['message']['content'])
-        scores = {k: max(0, min(100, round(float(reply[k])))) for k in ('keywords', 'experience', 'title')}
     except (ValueError, KeyError, IndexError, TypeError):
+        reply = None
+    if not isinstance(reply, dict):
+        raise AtsError('The AI sent an answer that could not be read. Try again.')
+    return reply
+
+
+def _ask(resume, title, company, description):
+    # Trimmed to stay inside Groq's free limit of 8,000 tokens a minute.
+    reply = ask_ai(PROMPT, f'JOB\n{title} at {company}\n{description[:8000]}\n\nRESUME\n{without_contact_details(resume)[:9000]}')
+    try:
+        scores = {k: max(0, min(100, round(float(reply[k])))) for k in ('keywords', 'experience', 'title')}
+    except (ValueError, KeyError, TypeError):
         raise AtsError('The AI sent an answer that could not be read. Try again.')
 
     def lines(name, limit):

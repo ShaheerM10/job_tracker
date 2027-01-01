@@ -1,5 +1,5 @@
 from django.urls import path
-from . import views
+from . import profile, saved, views
 
 urlpatterns = [
     path('', views.landing, name='landing'),
@@ -10,6 +10,10 @@ urlpatterns = [
     path('find-jobs/companies/', views.find_jobs_companies, name='find_jobs_companies'),
     path('find-jobs/progress/', views.find_jobs_progress, name='find_jobs_progress'),
     path('find-jobs/posting/<int:pk>/', views.find_jobs_posting, name='find_jobs_posting'),
+    path('saved/', saved.saved_jobs, name='saved_jobs'),
+    path('saved/change/', saved.toggle, name='save_job'),
+    path('profile/', profile.profile, name='profile'),
+    path('profile/photo/', profile.photo, name='profile_photo'),
     path('resumes/', views.resumes, name='resumes'),
     path('resumes/<int:pk>/file/', views.resume_file, name='resume_file'),
     path('find-jobs/ats/', views.find_jobs_ats, name='find_jobs_ats'),

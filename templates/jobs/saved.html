@@ -1,0 +1,38 @@
+{% extends 'app_base.html' %}
+{% load static %}
+{% block title %}Saved jobs | Trackr{% endblock %}
+{% block page_class %}{% if jobs %}find{% endif %}{% endblock %}
+{% block page_content %}
+<div class="page-head"><div><h1>Saved jobs</h1><p>{% if jobs %}{{ jobs|length }} to apply to later.{% else %}Jobs to apply to later.{% endif %}</p></div></div>
+{% if jobs %}
+<div class="frame keep{% if picked %} keep-open{% endif %}">
+  <nav class="list" aria-label="Saved jobs">
+    {% for j in jobs %}<a class="hit" href="?job={{ j.pk }}" {% if j == shown %}aria-current="true"{% endif %}>{% include 'jobs/_logo.html' with company=j.company size='' %}
+      <span><span class="hit-title">{{ j.job_title }}</span><span class="hit-co">{{ j.company }}</span><span class="hit-sub">{{ j.location|default:"Location not listed" }}</span><span class="hit-foot">{% if j.salary_range %}<b>{{ j.salary_range }}</b>{% else %}<span>Pay not listed</span>{% endif %}<span>Saved {{ j.saved_at|date:"M j" }}</span></span></span></a>{% endfor %}
+  </nav>
+  <article class="look" aria-label="Job details">
+    <a class="btn btn-sm look-close" href="{% url 'saved_jobs' %}">Back to saved jobs</a>
+    <header class="look-head-row">{% include 'jobs/_logo.html' with company=shown.company size='' %}
+      <div class="look-name"><b>{{ shown.company }}</b><h2>{{ shown.job_title }}</h2><p>Saved {{ shown.saved_at|date:"M j, Y" }}</p></div>
+      <div class="look-go">
+        <form method="post">{% csrf_token %}<input type="hidden" name="job" value="{{ shown.pk }}"><button class="btn" name="action" value="remove">Remove</button></form>
+        <form method="post">{% csrf_token %}<input type="hidden" name="job" value="{{ shown.pk }}"><button class="btn" name="action" value="applied">I applied</button></form>
+        {% if shown.job_link %}<a class="btn btn-main" id="applyNow" href="{{ shown.job_link }}" target="_blank" rel="noopener noreferrer">Apply now</a>{% endif %}</div></header>
+    <dl class="strip"><div><dt>Location</dt><dd>{{ shown.location|default:"Not listed" }}</dd></div><div><dt>Salary</dt><dd>{{ shown.salary_range|default:"Not listed" }}</dd></div><div><dt>Type</dt><dd>{{ shown.type_label|default:"Not listed" }}</dd></div><div><dt>Experience</dt><dd>{{ shown.experience|default:"Not listed" }}</dd></div></dl>
+    <div class="tab-body keep-body"><h3>Job description</h3><div class="job-desc">{{ shown.description|default:"Open the posting to read the description." }}</div></div>
+  </article>
+</div>
+{{ click|json_script:"job-click" }}
+<script>
+// Helps match the confirmation email to this job.
+(function() {
+  var a = document.getElementById('applyNow');
+  if (a) a.addEventListener('click', function() {
+    fetch('{% url "find_jobs_applied" %}', { method: 'POST', keepalive: true, headers: { 'X-CSRFToken': '{{ csrf_token }}', 'Content-Type': 'application/json' }, body: document.getElementById('job-click').textContent }).catch(function() {});
+  });
+})();
+</script>
+{% else %}
+<div class="panel empty"><h2>Nothing saved yet</h2><p>Use the bookmark on a job in Find jobs, and it will wait for you here.</p><div class="actions"><a href="{% url 'find_jobs' %}" class="btn btn-main">Find jobs</a></div></div>
+{% endif %}
+{% endblock %}

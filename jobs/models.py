@@ -2,6 +2,7 @@ import zlib
 from zoneinfo import ZoneInfo
 
 import datetime
+import re
 import secrets
 from django.db import models, transaction
 from django.contrib.auth.models import User
@@ -102,6 +103,88 @@ class Resume(models.Model):
             Resume.objects.filter(user=self.user, is_main=True).exclude(pk=self.pk).update(is_main=False)
             Resume.objects.filter(pk=self.pk).update(is_main=True)
         self.is_main = True
+
+
+class SavedJob(models.Model):
+    """A job kept to apply to later. See jobs/saved.py."""
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='saved_jobs')
+    key = models.CharField(max_length=64)
+    job_id = models.CharField(max_length=200, blank=True)
+    job_title = models.CharField(max_length=200)
+    company = models.CharField(max_length=200)
+    location = models.CharField(max_length=200, blank=True)
+    salary_range = models.CharField(max_length=120, blank=True)
+    employment_type = models.CharField(max_length=20, blank=True)
+    experience = models.CharField(max_length=60, blank=True)
+    job_link = models.CharField(max_length=1000, blank=True)
+    description = models.TextField(blank=True)
+    saved_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-saved_at', '-pk']
+        constraints = [models.UniqueConstraint(fields=['user', 'key'], name='one_saved_job_per_link')]
+
+    def __str__(self):
+        return f"{self.job_title} at {self.company}"
+
+    @property
+    def type_label(self):
+        return dict(JobApplication.EMPLOYMENT_TYPE_CHOICES).get(self.employment_type, '') if self.employment_type else ''
+
+
+class Profile(models.Model):
+    """What the user says about themselves. See jobs/profile.py."""
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='profile')
+    headline = models.CharField(max_length=120, blank=True)
+    location = models.CharField(max_length=120, blank=True)
+    website = models.CharField(max_length=300, blank=True)
+    about = models.TextField(max_length=2000, blank=True)
+    photo = models.BinaryField(default=bytes, blank=True)
+
+    def __str__(self):
+        return self.user.email
+
+    @property
+    def site_name(self):
+        return re.sub(r'^https?://(?:www\.)?|/+$', '', self.website)
+
+
+class ProfileItem(models.Model):
+    """One job, degree, project or link on a profile."""
+    SECTIONS = [(s, s) for s in ('work', 'project', 'education', 'certificate', 'writing', 'speaking', 'contact')]
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='profile_items')
+    section = models.CharField(max_length=12, choices=SECTIONS)
+    title = models.CharField(max_length=200)
+    place = models.CharField(max_length=200, blank=True)
+    location = models.CharField(max_length=120, blank=True)
+    start = models.CharField(max_length=20, blank=True)
+    end = models.CharField(max_length=20, blank=True)
+    details = models.TextField(max_length=1000, blank=True)
+    link = models.CharField(max_length=500, blank=True)
+
+    class Meta:
+        ordering = ['pk']
+
+    def __str__(self):
+        return f"{self.title} ({self.user.email})"
+
+    @property
+    def when(self):
+        """For sorting: what continues first, then by year."""
+        def year(text):
+            found = re.search(r'(?:19|20)\d\d', text)
+            return int(found[0]) if found else 9999 if re.search(r'now|present|current|today', text, re.I) else 0
+        return year(self.end) or year(self.start), year(self.start), -(self.pk or 0)
+
+    @property
+    def href(self):
+        """Where a contact entry leads: its link, or what was typed if that is an address."""
+        if self.link or self.section != 'contact':
+            return self.link
+        if re.fullmatch(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+', self.place):
+            return 'mailto:' + self.place
+        plain = re.sub(r'^https?://', '', self.place, flags=re.I)
+        return 'https://' + plain if re.fullmatch(r'[\w-]+(?:\.[\w-]+)+(?:/\S*)?', plain) else ''
 
 
 class TailoredResume(models.Model):

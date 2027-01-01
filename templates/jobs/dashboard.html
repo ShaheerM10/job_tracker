@@ -1,63 +1,41 @@
-{% extends 'app_base.html' %}
-{% block title %}Dashboard | Trackr{% endblock %}
-{% block page_content %}
-<div class="page-head">
-  <div><h1>{{ greeting }}{% if user.first_name %}, {{ user.first_name }}{% endif %}</h1>
-  <p>{% if not total %}Let's get your job search moving.{% elif offer_count %}You have {{ offer_count }} offer{{ offer_count|pluralize }} and {{ active_count }} more in progress.{% elif active_count %}{{ active_count }} of your {{ total }} applications {{ active_count|pluralize:"is,are" }} moving.{% else %}{{ total }} application{{ total|pluralize }} out there. Replies often take a week or two.{% endif %}</p></div>
-  <a href="{% url 'find_jobs' %}" class="btn btn-main"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>Find jobs</a>
-</div>
-{% if not total %}
-<div class="panel empty"><h2>No applications yet</h2><p>Search for a job to apply to, or add one you've already sent.</p>
-  <div class="actions"><a href="{% url 'find_jobs' %}" class="btn btn-main">Find jobs</a><a href="{% url 'add_application' %}" class="btn">Add application</a></div></div>
-{% else %}
+{# The top of Applications: numbers, chart and follow-ups. #}
 <div class="tiles">
-  <section class="tile tile-rate"><div><h2>Reply rate</h2><p>{{ responded_count }} of {{ total }} applications got past the first step.</p></div>
-    <div class="ring" style="--v:{{ response_rate }}">{{ response_rate }}%</div></section>
-  <section class="tile tile-week"><h2>Sent in the last 7 days</h2>
-    <div class="tile-week-in"><span class="tile-num">{{ last7_count }}</span>
-      <div class="bars" aria-hidden="true">{% for d in week %}<span {% if not d.count %}class="none"{% endif %}><i style="height:{{ d.height }}%"></i>{{ d.day }}</span>{% endfor %}</div></div></section>
-  <section class="tile tile-chase"><h2>Time to follow up</h2>
-    {% if quiet %}<div class="chase">{% for q in quiet %}<a href="{% url 'application_detail' q.app.pk %}">{% include 'jobs/_logo.html' with company=q.app.company size='' %}<div><b>{{ q.app.company }}</b><span>No reply in {{ q.days }} days</span></div></a>{% endfor %}</div>
-    {% else %}<p style="margin-top:10px">Nobody has kept you waiting more than two weeks.</p>{% endif %}</section>
-</div>
-<section class="panel">
-  <div class="panel-head"><h2>Applications sent</h2>
+  <section class="tile" aria-label="Your numbers"><dl class="nums">
+    <div><dt>Sent</dt><dd>{{ overview.total }}</dd></div><div><dt>Last 7 days</dt><dd>{{ overview.week }}</dd></div>
+    <div><dt>In progress</dt><dd>{{ overview.active }}</dd></div><div><dt>Replies</dt><dd>{{ overview.rate }}%</dd></div></dl></section>
+  <section class="tile"><div class="tile-head"><h2>Applications sent</h2>
     <div class="seg" role="group" aria-label="Group by"><button type="button" data-scale="day" class="active" aria-pressed="true">Day</button><button type="button" data-scale="week" aria-pressed="false">Week</button><button type="button" data-scale="month" aria-pressed="false">Month</button><button type="button" data-scale="year" aria-pressed="false">Year</button></div></div>
-  <div class="chart"><canvas id="sentChart" role="img" aria-label="Bar chart of applications sent over time"></canvas></div>
-</section>
+    <div class="chart"><canvas id="sentChart" role="img" aria-label="Bar chart of applications sent over time"></canvas></div></section>
+  <section class="tile tile-chase"><h2>Time to follow up</h2>
+    {% if overview.quiet %}<div class="chase">{% for q in overview.quiet %}<a href="{% url 'application_detail' q.app.pk %}">{% include 'jobs/_logo.html' with company=q.app.company size='' %}<div><b>{{ q.app.company }}</b><span>No reply in {{ q.days }} days</span></div></a>{% endfor %}</div>
+    {% else %}<p class="muted">Nobody has kept you waiting more than two weeks.</p>{% endif %}</section>
+</div>
+{{ overview.chart|json_script:"sent-data" }}
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <script>
-const scaleData = {
-  day:   { labels: {{ daily_labels|safe }},   data: {{ daily_data|safe }} },
-  week:  { labels: {{ weekly_labels|safe }},  data: {{ weekly_data|safe }} },
-  month: { labels: {{ monthly_labels|safe }}, data: {{ monthly_data|safe }} },
-  year:  { labels: {{ yearly_labels|safe }},  data: {{ yearly_data|safe }} },
-};
-let chart = null;
-function draw(scale) {
-  const { labels, data } = scaleData[scale];
-  if (chart) chart.destroy();
-  Chart.defaults.font.family = 'Inter, sans-serif';
-  Chart.defaults.font.size = 13;
-  Chart.defaults.color = '#565D67';
-  chart = new Chart(document.getElementById('sentChart'), {
-    type: 'bar',
-    data: { labels, datasets: [{ data, backgroundColor: '#1F7389', hoverBackgroundColor: '#0D2228', borderRadius: 4, maxBarThickness: 44 }] },
-    options: {
-      responsive: true, maintainAspectRatio: false, animation: false,
-      plugins: { legend: { display: false }, tooltip: { backgroundColor: '#0D2228', displayColors: false, cornerRadius: 6, padding: 10 } },
-      scales: {
-        x: { ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 8 }, grid: { display: false }, border: { display: false } },
-        y: { ticks: { precision: 0, maxTicksLimit: 5 }, grid: { color: '#E3EDF1' }, border: { display: false }, beginAtZero: true }
+(function() {
+  if (!window.Chart) return;
+  var data = JSON.parse(document.getElementById('sent-data').textContent), chart = null, buttons = document.querySelectorAll('[data-scale]');
+  Chart.defaults.font.family = 'Inter, sans-serif'; Chart.defaults.font.size = 12; Chart.defaults.color = '#565D67';
+  function draw(scale) {
+    if (chart) chart.destroy();
+    chart = new Chart(document.getElementById('sentChart'), {
+      type: 'bar',
+      data: { labels: data[scale].labels, datasets: [{ data: data[scale].data, backgroundColor: '#1F7389', hoverBackgroundColor: '#0D2228', borderRadius: 4, maxBarThickness: 36 }] },
+      options: {
+        responsive: true, maintainAspectRatio: false, animation: false,
+        plugins: { legend: { display: false }, tooltip: { backgroundColor: '#0D2228', displayColors: false, cornerRadius: 6, padding: 10 } },
+        scales: {
+          x: { ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 6 }, grid: { display: false }, border: { display: false } },
+          y: { ticks: { precision: 0, maxTicksLimit: 4 }, grid: { color: '#E3EDF1' }, border: { display: false }, beginAtZero: true }
+        }
       }
-    }
-  });
-}
-document.fonts.ready.then(() => draw('day'));
-document.querySelectorAll('[data-scale]').forEach(btn => btn.addEventListener('click', () => {
-  document.querySelectorAll('[data-scale]').forEach(b => { b.classList.toggle('active', b === btn); b.setAttribute('aria-pressed', b === btn); });
-  draw(btn.dataset.scale);
-}));
+    });
+  }
+  document.fonts.ready.then(function() { draw('day'); });
+  buttons.forEach(function(btn) { btn.addEventListener('click', function() {
+    buttons.forEach(function(b) { b.classList.toggle('active', b === btn); b.setAttribute('aria-pressed', b === btn); });
+    draw(btn.dataset.scale);
+  }); });
+})();
 </script>
-{% endif %}
-{% endblock %}

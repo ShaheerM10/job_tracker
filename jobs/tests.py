@@ -19,7 +19,7 @@ from . import boards, company_size, feeds, gmail, job_search, logos, mail, resum
 from .apply_links import best_link, platform
 from .companies import tier
 from .places import countries_in
-from .models import AuthToken, Board, BoardJob, FileRead, JobApplication, Logo, MailConnection, MailEvent, Resume, TailoredResume
+from .models import AuthToken, Board, BoardJob, FileRead, JobApplication, Logo, MailConnection, MailEvent, Profile, ProfileItem, Resume, SavedJob, TailoredResume
 
 JOB = {
     'job_id': '1', 'job_title': 'React Developer', 'employer_name': 'Acme',
@@ -410,13 +410,18 @@ class PageTests(TestCase):
         return JobApplication.objects.create(user=self.user, job_title=f'{status} job', company='Acme',
                                              status=status, applied_date=date.today() - timedelta(days=days))
 
-    def test_dashboard(self):
-        self.assertContains(self.client.get(reverse('dashboard')), 'No applications yet')
+    def test_overview(self):
+        self.assertRedirects(self.client.get(reverse('dashboard')), reverse('application_list'))
+        r = self.client.get(reverse('application_list'))
+        self.assertContains(r, 'No applications yet')
+        self.assertIsNone(r.context['overview'])
         for status, days in (('applied', 60), ('interview', 3), ('accepted', 5), ('rejected', 90)):
             self.add(status, days)
-        r = self.client.get(reverse('dashboard'))
-        self.assertEqual([q['days'] for q in r.context['quiet']], [60])
-        self.assertNotContains(r, 'class="board"')
+        o = self.client.get(reverse('application_list')).context['overview']
+        self.assertEqual([q['days'] for q in o['quiet']], [60])
+        self.assertEqual((o['total'], o['week'], o['active'], o['offers'], o['rate']), (4, 2, 1, 1, 50))
+        self.assertEqual([len(o['chart'][k]['data']) for k in ('day', 'week', 'month')], [30, 12, 6])
+        self.assertEqual([sum(o['chart'][k]['data']) for k in ('day', 'month', 'year')], [2, 4, 4])
 
     def test_a_hidden_field_cannot_block_a_search(self):
         Resume.objects.create(user=self.user, filename='r.pdf', text='SQL', years=3.7)
@@ -426,7 +431,7 @@ class PageTests(TestCase):
         for company in ('R/GA', '', '/', '..', 'A?b#c', "O'Neil \"Q\" \\", '日本', '%zz'):
             JobApplication.objects.all().delete()
             JobApplication.objects.create(user=self.user, company=company, job_title='T', applied_date=date.today() - timedelta(days=20))
-            for page in ('application_list', 'dashboard', 'email_tracking'):
+            for page in ('application_list', 'email_tracking'):
                 self.assertEqual(self.client.get(reverse(page)).status_code, 200, (company, page))
             self.assertEqual(self.client.get(reverse('application_detail', args=[JobApplication.objects.get().pk])).status_code, 200, company)
 
@@ -1798,3 +1803,123 @@ class LogoTests(TestCase):
             self.assertNotContains(self.client.get(reverse('landing')), 'Logo.dev')
         self.assertEqual(self.asked, [])
         self.assertContains(self.client.get(reverse('landing')), 'Logos provided by Logo.dev')
+
+
+@override_settings(MEDIA_ROOT=tempfile.mkdtemp())
+class SavedTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user('a', 'a@example.com', 'pw')
+        self.client.force_login(self.user)
+
+    def save(self, on='1', link='https://x.com/1?utm_source=a', **more):
+        return self.client.post(reverse('save_job'), {'on': on, 'id': 'ashby-1', 'job_link': link, 'job_title': 'Data Engineer', 'company': 'Tesla', 'employment_type': 'full_time', **more})
+
+    def page(self, **params):
+        return self.client.get(reverse('saved_jobs'), params)
+
+    def test_save_fill_in_and_let_go(self):
+        self.assertContains(self.page(), 'Nothing saved yet')
+        self.assertEqual(self.save().json(), {'saved': True})
+        self.save(description='Build pipelines')
+        job = SavedJob.objects.get()
+        self.assertEqual((job.job_link, job.description, job.type_label), ('https://x.com/1', 'Build pipelines', 'Full-time'))
+        self.assertContains(self.page(job=job.pk), 'Build pipelines')
+        self.assertEqual(self.client.get(reverse('find_jobs')).context['saved_jobs'], ['https://x.com/1'])
+        self.assertEqual(self.save(on='0').json(), {'saved': False})
+        self.assertFalse(SavedJob.objects.exists())
+        self.assertEqual(self.save(job_title='').status_code, 400)
+        self.assertEqual(self.save(link='', id='').status_code, 400)
+
+    def test_applying_moves_it(self):
+        Resume.objects.create(user=self.user, filename='cv.pdf', text='SQL', file=SimpleUploadedFile('cv.pdf', b'cv'))
+        self.save()
+        r = self.client.post(reverse('saved_jobs'), {'action': 'applied', 'job': SavedJob.objects.get().pk})
+        app = JobApplication.objects.get()
+        self.assertRedirects(r, reverse('application_detail', args=[app.pk]))
+        self.assertEqual((app.company, app.status, app.resume.read(), SavedJob.objects.count()), ('Tesla', 'applied', b'cv', 0))
+
+    def test_lets_go_once_applied_elsewhere(self):
+        self.save()
+        self.save(link='https://x.com/2', job_title='Data Analyst')
+        self.save(link='https://x.com/3', job_title='Kept')
+        JobApplication.objects.create(user=self.user, job_title='Kept', company='Tesla', applied_date=date.today() - timedelta(days=9))  # an older one
+        JobApplication.objects.create(user=self.user, job_title='Other', company='Tesla', job_link='https://x.com/1')
+        JobApplication.objects.create(user=self.user, job_title='data analyst', company='TESLA', from_email=True)
+        self.assertEqual([j.job_title for j in self.page().context['jobs']], ['Kept'])
+        self.client.post(reverse('find_jobs_track'), {'choice': 'none', 'id': 'ashby-1', 'job_link': 'https://x.com/3', 'job_title': 'Kept', 'company': 'Tesla'})
+        self.assertFalse(SavedJob.objects.exists())
+
+    def test_private(self):
+        self.save()
+        job = SavedJob.objects.get()
+        self.client.force_login(User.objects.create_user('b', 'b@example.com', 'pw'))
+        self.assertNotContains(self.page(job=job.pk), 'Data Engineer')
+        for action in ('applied', 'remove'):
+            self.assertEqual(self.client.post(reverse('saved_jobs'), {'action': action, 'job': job.pk}).status_code, 404)
+
+
+class ProfileTests(TestCase):
+    AI = {'headline': 'Data Analyst', 'location': 'Denver, CO', 'about': 'I build reports. [email]',
+          'work': [{'title': 'Analyst', 'place': 'Old Co', 'start': '2019', 'end': '2021'}, {'title': 'Lead', 'place': 'New Co', 'start': '2021', 'end': 'Now'}, {'place': 'no title'}, 'junk'],
+          'education': [{'title': 'BS', 'place': 'State', 'start': 2015, 'end': None}], 'project': 'none'}
+
+    def setUp(self):
+        cache.clear()
+        self.user = User.objects.create_user('a', 'a@example.com', 'pw')
+        self.client.force_login(self.user)
+
+    def post(self, **data):
+        return self.client.post(reverse('profile'), data, follow=True)
+
+    def fill(self):
+        reply = Mock(status_code=200, json=lambda: {'choices': [{'message': {'content': json.dumps(self.AI)}}]})
+        with patch.dict('os.environ', {'GROQ_API_KEY': 'k'}), patch('jobs.ats_check.requests.post', return_value=reply) as post:
+            return self.post(action='fill'), post
+
+    def test_add_edit_remove(self):
+        self.assertContains(self.client.get(reverse('profile')), 'Add your resume to start')
+        r = self.post(action='item', section='work', title='Analyst', place='Acme', start='2023', end='Now', link='acme.com')
+        self.assertContains(r, 'Analyst at Acme')
+        item = ProfileItem.objects.get()
+        self.assertEqual(item.link, 'https://acme.com')
+        self.post(action='item', entry=item.pk, section='work', title='Senior Analyst', place='Acme')
+        self.assertEqual(ProfileItem.objects.get().title, 'Senior Analyst')
+        self.assertContains(self.post(action='item', section='work', title='X', link='javascript:alert(1)'), 'Not saved')
+        self.post(action='remove', entry=item.pk)
+        self.assertFalse(ProfileItem.objects.exists())
+
+    def test_contact_links(self):
+        for place, href in (('me@x.com', 'mailto:me@x.com'), ('linkedin.com/in/me', 'https://linkedin.com/in/me'), ('HTTP://x.com', 'https://x.com'), ('username', ''), ('javascript:alert(1)', '')):
+            self.assertEqual(ProfileItem(section='contact', title='T', place=place).href, href, place)
+
+    def test_about_and_photo(self):
+        from PIL import Image
+        out = io.BytesIO()
+        Image.new('RGB', (900, 500), 'red').save(out, 'JPEG')
+        r = self.post(action='about', first_name='Sara', last_name='L', headline='Analyst', location='Denver', website='sara.com/', photo=SimpleUploadedFile('p.jpg', out.getvalue()))
+        self.assertContains(r, 'Analyst in Denver')
+        self.assertContains(r, '>sara.com</a>')
+        photo = self.client.get(reverse('profile_photo'))
+        self.assertEqual(Image.open(io.BytesIO(photo.content)).size, (256, 256))
+        self.assertContains(self.post(action='about', first_name='Sara', photo=SimpleUploadedFile('p.jpg', b'no')), 'could not be read')
+        self.post(action='about', first_name='Sara', no_photo='1')
+        self.assertEqual(self.client.get(reverse('profile_photo')).status_code, 404)
+
+    def test_fill_from_resume(self):
+        self.assertContains(self.fill()[0], 'Add a resume first')
+        Resume.objects.create(user=self.user, filename='cv.pdf', text=RESUME + 'jane@doe.com')
+        self.post(action='about', first_name='Sara', headline='Mine')
+        r, post = self.fill()
+        self.assertNotIn('jane@doe.com', str(post.call_args.kwargs['json']))
+        mine = Profile.objects.get()
+        self.assertEqual((mine.headline, mine.location, mine.about), ('Mine', 'Denver, CO', 'I build reports.'))
+        self.assertEqual([i.title for i in dict((s, items) for s, _, items in r.context['sections'])['work']], ['Lead', 'Analyst'])
+        self.assertEqual(ProfileItem.objects.get(section='education').start, '2015')
+        self.fill()
+        self.assertEqual(ProfileItem.objects.count(), 3)
+
+    def test_private(self):
+        item = ProfileItem.objects.create(user=self.user, section='work', title='Secret')
+        self.client.force_login(User.objects.create_user('b', 'b@example.com', 'pw'))
+        self.assertNotContains(self.client.get(reverse('profile')), 'Secret')
+        self.assertEqual(self.post(action='remove', entry=item.pk).status_code, 404)

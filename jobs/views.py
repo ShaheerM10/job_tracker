@@ -6,18 +6,19 @@ from django.core.cache import cache
 from django.core.files import File
 from django.core.paginator import Paginator
 from django.db.models import Count, Q
-from django.db.models.functions import Lower, TruncMonth
+from django.db.models.functions import Lower
 from django.conf import settings
 from django.utils import timezone
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.urls import reverse
-from datetime import timedelta
+from collections import Counter
+from datetime import date, timedelta
 import hashlib
 import os
 import json
-from .models import ApplyClick, BoardJob, JobApplication, MailConnection, MailEvent, Resume, TailoredResume
+from .models import ApplyClick, BoardJob, JobApplication, MailConnection, MailEvent, Resume, SavedJob, TailoredResume
 from .forms import JobApplicationForm
-from . import ats_check, boards, company_size, feeds, gmail, job_search, logos, mail, resume_match
+from . import ats_check, boards, company_size, feeds, gmail, job_search, logos, mail, resume_match, saved
 from .apply_links import clean_link
 from django.views.decorators.http import require_POST
 from zoneinfo import ZoneInfo
@@ -26,168 +27,48 @@ import django.utils.timezone as dj_tz
 
 def landing(request):
     if request.user.is_authenticated:
-        return redirect('dashboard')
+        return redirect('application_list')
     return render(request, 'jobs/landing.html', {'logo_credit': bool(settings.LOGO_DEV_KEY or settings.LOGO_DEV_SECRET_KEY)})
 
 
 @login_required
 def dashboard(request):
-    gmail.read_in_background(request.user)
-    from django.db.models.functions import TruncDay
+    """The dashboard is part of Applications now. Old links and the Chrome extension still come here."""
+    return redirect('application_list')
 
-    apps = JobApplication.objects.filter(user=request.user)
-    total = apps.count()
-    status_counts = dict(apps.values_list('status').annotate(count=Count('status')))
 
+def _overview(apps):
+    """The numbers, chart and follow-ups at the top of Applications."""
     today = timezone.localdate()
-    thirty_days_ago = today - timedelta(days=29)
-    six_months_ago = today - timedelta(days=180)
+    counts = dict(apps.order_by().values_list('status').annotate(n=Count('pk')))
+    days = Counter(apps.values_list('applied_date', flat=True))
+    total, replied = sum(counts.values()), sum(counts.get(s, 0) for s in ('screening', 'interview', 'technical', 'offer', 'accepted'))
 
-    # Daily — last 30 days, with zero-fill for empty days
-    daily_qs = (
-        apps.filter(applied_date__gte=thirty_days_ago)
-        .annotate(day=TruncDay('applied_date'))
-        .values('day')
-        .annotate(count=Count('id'))
-        .order_by('day')
-    )
-    daily_map = {}
-    for row in daily_qs:
-        d = row['day']
-        if hasattr(d, 'date'):
-            d = d.date()
-        daily_map[d] = row['count']
-    daily_labels = []
-    daily_data = []
-    for i in range(30):
-        d = thirty_days_ago + timedelta(days=i)
-        daily_labels.append(d.strftime('%b %d'))
-        daily_data.append(daily_map.get(d, 0))
-
-    # Monthly — last 6 months
-    monthly_qs = (
-        apps.filter(applied_date__gte=six_months_ago)
-        .annotate(month=TruncMonth('applied_date'))
-        .values('month')
-        .annotate(count=Count('id'))
-        .order_by('month')
-    )
-    monthly_labels = [m['month'].strftime('%b %Y') for m in monthly_qs]
-    monthly_data = [m['count'] for m in monthly_qs]
-
-    # Weekly — last 12 weeks (zero-filled)
-    from django.db.models.functions import TruncWeek
-    twelve_weeks_ago = today - timedelta(weeks=12)
-    weekly_qs = (
-        apps.filter(applied_date__gte=twelve_weeks_ago)
-        .annotate(week=TruncWeek('applied_date'))
-        .values('week')
-        .annotate(count=Count('id'))
-        .order_by('week')
-    )
-    weekly_map = {}
-    for row in weekly_qs:
-        d = row['week']
-        if hasattr(d, 'date'):
-            d = d.date()
-        weekly_map[d] = row['count']
-    # Build 12-week buckets (Mon-start)
-    import datetime as _dt
-    # Find the Monday of the week 12 weeks ago
-    start_monday = twelve_weeks_ago - _dt.timedelta(days=twelve_weeks_ago.weekday())
-    weekly_labels = []
-    weekly_data = []
-    for i in range(12):
-        monday = start_monday + _dt.timedelta(weeks=i)
-        weekly_labels.append(monday.strftime('%b %d'))
-        weekly_data.append(weekly_map.get(monday, 0))
-
-    # Yearly — all time grouped by year
-    from django.db.models.functions import TruncYear
-    yearly_qs = (
-        apps.annotate(year=TruncYear('applied_date'))
-        .values('year')
-        .annotate(count=Count('id'))
-        .order_by('year')
-    )
-    yearly_labels = [y['year'].strftime('%Y') for y in yearly_qs]
-    yearly_data = [y['count'] for y in yearly_qs]
-
-    all_statuses = [s[0] for s in JobApplication.STATUS_CHOICES]
-    status_labels = [s[1] for s in JobApplication.STATUS_CHOICES]
-    status_data = [status_counts.get(s, 0) for s in all_statuses]
-
-    # Trend — applied vs responded per day (last 30 days)
-    responded_statuses = ['screening', 'interview', 'technical', 'offer', 'accepted']
-    responded_qs = (
-        apps.filter(applied_date__gte=thirty_days_ago, status__in=responded_statuses)
-        .annotate(day=TruncDay('applied_date'))
-        .values('day')
-        .annotate(count=Count('id'))
-        .order_by('day')
-    )
-    responded_map = {}
-    for row in responded_qs:
-        d = row['day']
-        if hasattr(d, 'date'):
-            d = d.date()
-        responded_map[d] = row['count']
-    trend_responded_data = [responded_map.get(thirty_days_ago + timedelta(days=i), 0) for i in range(30)]
-
-    # Last-7-days growth vs prior 7 days for the KPI
-    last7 = sum(daily_map.get(today - timedelta(days=i), 0) for i in range(7))
-    prev7 = sum(daily_map.get(today - timedelta(days=i), 0) for i in range(7, 14))
-    if prev7 > 0:
-        growth_pct = round(((last7 - prev7) / prev7) * 100)
-    elif last7 > 0:
-        growth_pct = 100
-    else:
-        growth_pct = 0
-
-    response_rate = 0
-    if total > 0:
-        responded = sum(status_counts.get(s, 0) for s in responded_statuses)
-        response_rate = round((responded / total) * 100)
-
-    def aged(app):
-        return {'app': app, 'days': max((today - app.applied_date).days, 0)}
-
-    quiet = [aged(a) for a in apps.filter(status='applied', applied_date__lte=today - timedelta(days=14))
-             .order_by('-applied_date')[:2]]
-    last_week = [(today - timedelta(days=i), daily_map.get(today - timedelta(days=i), 0)) for i in range(6, -1, -1)]
-    busiest = max(count for _, count in last_week) or 1
-    hour = timezone.localtime().hour
-
-    context = {
-        'apps': apps,
-        'total': total,
-        'status_counts': status_counts,
-        'greeting': 'Good morning' if hour < 12 else 'Good afternoon' if hour < 18 else 'Good evening',
-        'quiet': quiet,
-        'week': [{'day': d.strftime('%a')[0], 'count': n, 'height': round(n / busiest * 70)} for d, n in last_week],
-        'responded_count': sum(status_counts.get(s, 0) for s in responded_statuses),
-        'withdrawn_count': status_counts.get('withdrawn', 0),
-        'closed_count': status_counts.get('withdrawn', 0) + status_counts.get('rejected', 0),
-        'response_rate': response_rate,
-        'daily_labels': json.dumps(daily_labels),
-        'daily_data': json.dumps(daily_data),
-        'trend_responded_data': json.dumps(trend_responded_data),
-        'monthly_labels': json.dumps(monthly_labels),
-        'monthly_data': json.dumps(monthly_data),
-        'weekly_labels': json.dumps(weekly_labels),
-        'weekly_data': json.dumps(weekly_data),
-        'yearly_labels': json.dumps(yearly_labels),
-        'yearly_data': json.dumps(yearly_data),
-        'status_labels': json.dumps(status_labels),
-        'status_data': json.dumps(status_data),
-        'last7_count': last7,
-        'growth_pct': growth_pct,
-        'active_count': status_counts.get('interview', 0) + status_counts.get('technical', 0) + status_counts.get('screening', 0),
-        'offer_count': status_counts.get('offer', 0) + status_counts.get('accepted', 0),
-        'rejected_count': status_counts.get('rejected', 0),
-        'applied_count': status_counts.get('applied', 0),
+    def months_back(n):
+        at = today.year * 12 + today.month - 1 - n
+        return at // 12, at % 12 + 1
+    monday = today - timedelta(days=today.weekday())
+    weeks, months, years = Counter(), Counter(), Counter()
+    for day, n in days.items():
+        weeks[day - timedelta(days=day.weekday())] += n
+        months[day.year, day.month] += n
+        years[day.year] += n
+    chart = {
+        'day': [(d.strftime('%b %d'), days[d]) for d in (today - timedelta(days=i) for i in range(29, -1, -1))],
+        'week': [(w.strftime('%b %d'), weeks[w]) for w in (monday - timedelta(weeks=i) for i in range(11, -1, -1))],
+        'month': [(date(y, m, 1).strftime('%b %Y'), months[y, m]) for y, m in (months_back(i) for i in range(5, -1, -1))],
+        'year': [(str(y), years[y]) for y in range(min(years, default=today.year), today.year + 1)],
     }
-    return render(request, 'jobs/dashboard.html', context)
+    return {
+        'total': total, 'replied': replied, 'rate': round(100 * replied / total) if total else 0,
+        'week': sum(days[today - timedelta(days=i)] for i in range(7)),
+        'active': sum(counts.get(s, 0) for s in ('screening', 'interview', 'technical')),
+        'offers': counts.get('offer', 0) + counts.get('accepted', 0),
+        'quiet': [{'app': a, 'days': (today - a.applied_date).days}
+                  for a in apps.filter(status='applied', applied_date__lte=today - timedelta(days=14)).order_by('-applied_date')[:2]],
+        'chart': {k: {'labels': [a for a, _ in rows], 'data': [n for _, n in rows]} for k, rows in chart.items()},
+    }
+
 
 
 @login_required
@@ -208,10 +89,12 @@ def application_list(request):
     rest = request.GET.copy()
     rest.pop('page', None)
     return render(request, 'jobs/list.html', {
+        'overview': _overview(mine) if counts and page.number == 1 else None,
         'page_obj': page, 'apps': page.object_list, 'total_count': page.paginator.count, 'by_month': sort != 'company',
         'status_choices': JobApplication.STATUS_CHOICES, 'search': search, 'current_status': status, 'sort': sort,
         'filters': [('', 'All', sum(counts.values()))] + [(v, label, counts[v]) for v, label in JobApplication.STATUS_CHOICES if counts.get(v)],
         'sorts': [(k, label) for k, (label, _) in sorts.items()],
+        'saved_count': SavedJob.objects.filter(user=request.user).count(),
         'mail_questions': MailEvent.objects.filter(user=request.user, result='choose').count(), 'base_qs': rest.urlencode(),
     })
 
@@ -221,6 +104,7 @@ def find_jobs(request):
     boards.collect_in_background()
     gmail.read_in_background(request.user)
     logos.run_in_background()
+    saved.settle(request.user)
     links = _tracked(request.user).exclude(job_link=None).exclude(job_link='')
     return render(request, 'jobs/find.html', {
         'countries': job_search.COUNTRIES,
@@ -230,6 +114,7 @@ def find_jobs(request):
         'resumes': [{'pk': r.pk, 'filename': r.filename, 'file': bool(r.file), 'main': r.is_main} for r in Resume.objects.filter(user=request.user)],
         'small_below': company_size.SMALL_BELOW,
         'large_from': company_size.LARGE_FROM,
+        'saved_jobs': saved.names(request.user),
         'tracked_links': [clean_link(link) for link in links.values_list('job_link', flat=True)],
     })
 
@@ -486,6 +371,7 @@ def find_jobs_track(request):
     app.save()
     attached = upload.name if upload else source.filename if _attach_resume(app, source) else ''
     mail.merge(app)
+    SavedJob.objects.filter(user=request.user, key=_job_key(link, request.POST.get('id'))).delete()
     note = f'Saved with {attached}.' if attached else (
         "Saved, but your resume couldn't be attached. Add it again under My resumes." if choice in ('saved', 'tailored') else 'Saved without a resume.')
     return JsonResponse({'url': reverse('application_detail', args=[app.pk]), 'note': note})
@@ -630,7 +516,7 @@ def add_application(request):
             app.save()
             _use_saved_if_asked(request, app)
             mail.merge(app)
-            return redirect('dashboard')
+            return redirect('application_list')
     else:
         local_today = timezone.localdate()
         form = JobApplicationForm(initial={'applied_date': local_today})

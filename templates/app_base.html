@@ -15,25 +15,25 @@ document.addEventListener('load', function(e) {
 }, true);
 </script>
 <header class="bar"><div class="bar-in">
-  <a href="{% url 'dashboard' %}" class="bar-logo"><img src="{% static 'img/logo-color.png' %}" alt="Trackr"></a>
+  <a href="{% url 'application_list' %}" class="bar-logo"><img src="{% static 'img/logo-color.png' %}" alt="Trackr"></a>
   <nav class="nav" aria-label="Main">
-      <a href="{% url 'dashboard' %}" {% if here == 'dashboard' %}aria-current="page"{% endif %}>Dashboard</a>
       <a href="{% url 'find_jobs' %}" {% if here == 'find_jobs' %}aria-current="page"{% endif %}>Find jobs</a>
+      <a href="{% url 'saved_jobs' %}" {% if here == 'saved_jobs' %}aria-current="page"{% endif %}>Saved</a>
       <a href="{% url 'application_list' %}" {% if here == 'application_list' %}aria-current="page"{% endif %}>Applications</a>
     </nav>
   <div class="bar-end">
     <a href="{% url 'add_application' %}" class="btn btn-sm"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add application</a>
     <details class="pop me"><summary aria-label="Account"><span class="face">{% firstof user.first_name.0 user.email.0 user.username.0 as initial %}{{ initial|upper }}</span></summary>
-      <div class="pop-box"><b>{{ user.get_full_name|default:user.email }}</b><a href="{% url 'resumes' %}">My resumes</a><a href="{% url 'email_tracking' %}">Email tracking</a><a href="{% url 'user_settings' %}">Settings</a><a href="{% url 'logout' %}">Sign out</a></div></details>
+      <div class="pop-box"><b>{{ user.get_full_name|default:user.email }}</b><a href="{% url 'profile' %}">Profile</a><a href="{% url 'resumes' %}">My resumes</a><a href="{% url 'email_tracking' %}">Email tracking</a><a href="{% url 'user_settings' %}">Settings</a><a href="{% url 'logout' %}">Sign out</a></div></details>
   </div>
 </div></header>
 <main class="page {% block page_class %}{% endblock %}">{% block page_content %}{% endblock %}</main>
 <nav class="tabbar" aria-label="Main">
-  <a href="{% url 'dashboard' %}" {% if here == 'dashboard' %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h4v14H4zM10 5h4v9h-4zM16 5h4v11h-4z"/></svg>Home</a>
   <a href="{% url 'find_jobs' %}" {% if here == 'find_jobs' %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>Find</a>
+  <a href="{% url 'saved_jobs' %}" {% if here == 'saved_jobs' %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z"/></svg>Saved</a>
   <a href="{% url 'add_application' %}" {% if here == 'add_application' %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add</a>
   <a href="{% url 'application_list' %}" {% if here == 'application_list' %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Applied</a>
-  <a href="{% url 'user_settings' %}" {% if here == 'user_settings' %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4.5 4-6.5 8-6.5s7 2 8 6.5"/></svg>You</a>
+  <a href="{% url 'profile' %}" {% if here == 'profile' %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4.5 4-6.5 8-6.5s7 2 8 6.5"/></svg>You</a>
 </nav>
 {% endwith %}
 <script>
