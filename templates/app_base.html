@@ -3,14 +3,14 @@
 {% block content %}
 {% with here=request.resolver_match.url_name %}
 <script>
-// A logo on white gets room around it; one with its own background fills the tile.
+// A logo with its own coloured background is shown as a tile. Any other is shown by itself.
 document.addEventListener('load', function(e) {
   var i = e.target, c, d;
   if (i.tagName !== 'IMG' || !i.closest('.logo')) return;
   try {
     c = document.createElement('canvas'); c.width = c.height = 16; c = c.getContext('2d'); c.drawImage(i, 0, 0, 16, 16);
     d = [[0, 0], [15, 0], [0, 15], [15, 15]].map(function(p) { return c.getImageData(p[0], p[1], 1, 1).data; });
-    i.classList.toggle('on-white', d.every(function(p) { return p[3] < 40 || Math.min(p[0], p[1], p[2]) > 235; }));
+    i.closest('.logo').classList.toggle('filled', !d.some(function(p) { return p[3] < 40 || Math.min(p[0], p[1], p[2]) > 235; }));
   } catch (x) {}  // a logo from another site can't be read
 }, true);
 </script>
