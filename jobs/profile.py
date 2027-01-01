@@ -12,8 +12,8 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from PIL import Image, ImageOps
 
-from . import ats_check
-from .models import Profile, ProfileItem, Resume
+from . import ats_check, resume_match
+from .models import JobApplication, Profile, ProfileItem, Resume, SavedJob
 
 PHOTO_BYTES = 8 * 1024 * 1024
 ITEMS_KEPT = 200
@@ -92,7 +92,11 @@ def profile(request):
         if section != 'contact':
             items.sort(key=lambda i: i.when, reverse=True)
     main = Resume.main(request.user)
+    apps = JobApplication.objects.filter(user=request.user)
     return render(request, 'jobs/profile.html', {
+        'numbers': {'sent': apps.count(), 'active': apps.filter(status__in=('screening', 'interview', 'technical')).count(),
+                    'saved': SavedJob.objects.filter(user=request.user).count(), 'resumes': Resume.objects.filter(user=request.user).count()},
+        'skills': resume_match.skills(main.text)[:24] if main else [],
         'profile': mine, 'resume': main, 'blank': not found,
         'sections': [(s, heading, found[s]) for s, (heading, *_) in SECTIONS.items() if s in found],
         'adds': [(s, button) for s, (_, button, *_) in SECTIONS.items()],

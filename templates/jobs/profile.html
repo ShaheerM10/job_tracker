@@ -2,9 +2,9 @@
 {% load static %}
 {% block title %}Profile | Trackr{% endblock %}
 {% block page_content %}
-<div class="me-page">
+<div class="me-page"><div class="panel">
   <header class="me-head">
-    <span class="me-photo">{% if photo %}<img src="{% url 'profile_photo' %}?v={{ photo }}" width="92" height="92" alt="">{% else %}{% firstof user.first_name.0 user.email.0 as initial %}{{ initial|upper }}{% endif %}</span>
+    <span class="me-photo">{% if photo %}<img src="{% url 'profile_photo' %}?v={{ photo }}" width="72" height="72" alt="">{% else %}{% firstof user.first_name.0 user.email.0 as initial %}{{ initial|upper }}{% endif %}</span>
     <div><h1>{{ user.get_full_name|default:user.email }}</h1>{% if profile.headline or profile.location %}<p>{{ profile.headline }}{% if profile.headline and profile.location %} in {% endif %}{{ profile.location }}</p>{% endif %}
       {% if profile.website %}<a class="me-site" href="{{ profile.website }}" target="_blank" rel="noopener noreferrer">{{ profile.site_name }}</a>{% endif %}</div>
     <button type="button" class="btn" id="editAbout">Edit</button>
@@ -24,6 +24,11 @@
     {% endfor %}</section>
   {% endfor %}
   <section class="me-part"><h2>Add to your profile</h2><div class="me-adds">{% for section, button in adds %}<button type="button" class="pill" data-add="{{ section }}">{{ button }}</button>{% endfor %}</div></section>
+</div>
+<aside class="me-side">
+  <section class="panel"><h2>Your job search</h2><dl class="nums"><div><dt>Applications</dt><dd>{{ numbers.sent }}</dd></div><div><dt>In progress</dt><dd>{{ numbers.active }}</dd></div><div><dt>Saved jobs</dt><dd>{{ numbers.saved }}</dd></div><div><dt>Resumes</dt><dd>{{ numbers.resumes }}</dd></div></dl></section>
+  <section class="panel"><h2>Main resume</h2>{% if resume %}<p><b>{{ resume.filename }}</b></p>{% if resume.years is not None %}<p class="muted small">{{ resume.years|floatformat:"-1" }} years of experience</p>{% endif %}{% if skills %}<div class="tags">{% for s in skills %}<span class="tag">{{ s }}</span>{% endfor %}</div>{% endif %}<a class="btn btn-sm" href="{% url 'resumes' %}">My resumes</a>{% else %}<p class="muted">None yet. <a href="{% url 'resumes' %}">Add a resume</a></p>{% endif %}</section>
+</aside>
 </div>
 
 <dialog class="ask" id="itemBox" aria-labelledby="itemTitle"><form method="post" class="me-form">{% csrf_token %}<input type="hidden" name="action" value="item"><input type="hidden" name="entry"><input type="hidden" name="section">

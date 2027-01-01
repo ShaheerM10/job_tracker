@@ -16,6 +16,7 @@ from datetime import date, timedelta
 import hashlib
 import os
 import json
+import re
 from .models import ApplyClick, BoardJob, JobApplication, MailConnection, MailEvent, Resume, SavedJob, TailoredResume
 from .forms import JobApplicationForm
 from . import ats_check, boards, company_size, feeds, gmail, job_search, logos, mail, resume_match, saved
@@ -63,9 +64,10 @@ def _overview(apps):
         'total': total, 'replied': replied, 'rate': round(100 * replied / total) if total else 0,
         'week': sum(days[today - timedelta(days=i)] for i in range(7)),
         'active': sum(counts.get(s, 0) for s in ('screening', 'interview', 'technical')),
+        'rejected': counts.get('rejected', 0),
         'offers': counts.get('offer', 0) + counts.get('accepted', 0),
         'quiet': [{'app': a, 'days': (today - a.applied_date).days}
-                  for a in apps.filter(status='applied', applied_date__lte=today - timedelta(days=14)).order_by('-applied_date')[:2]],
+                  for a in apps.filter(status='applied', applied_date__lte=today - timedelta(days=14)).order_by('-applied_date')[:3]],
         'chart': {k: {'labels': [a for a, _ in rows], 'data': [n for _, n in rows]} for k, rows in chart.items()},
     }
 
@@ -106,7 +108,12 @@ def find_jobs(request):
     logos.run_in_background()
     saved.settle(request.user)
     links = _tracked(request.user).exclude(job_link=None).exclude(job_link='')
+    applied, kept = JobApplication.objects.filter(user=request.user), SavedJob.objects.filter(user=request.user)
+    # Titles the user goes for, to search again with one click.
+    wanted = Counter(re.sub(r'\s*[,(\-–|/].*', '', t).strip() for t in [*applied.values_list('job_title', flat=True)[:200], *kept.values_list('job_title', flat=True)[:200]])
     return render(request, 'jobs/find.html', {
+        'ideas': [t for t, _ in wanted.most_common(12) if 2 < len(t) <= 40][:8],
+        'recent_saved': kept[:5], 'recent_apps': applied.order_by('-applied_date', '-pk')[:5],
         'countries': job_search.COUNTRIES,
         'dates': job_search.DATES,
         'types': job_search.TYPES,

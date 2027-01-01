@@ -11,13 +11,16 @@
 {% if apps %}
 {% csrf_token %}
 <div class="apps">
+  <div class="apps-head" aria-hidden="true"><span>Job</span><span>Location</span><span>Pay</span><span>Type</span><span>Resume</span><span>Changed</span><span>Applied</span><span style="padding-left:28px">Status</span></div>
   {% for app in apps %}
   {% if by_month %}{% ifchanged app.applied_date|date:"Y m" %}<h2 class="apps-month">{{ app.applied_date|date:"F Y" }}</h2>{% endifchanged %}{% endif %}
   <article class="app">
     {% include 'jobs/_logo.html' with company=app.company size='' %}
     <div class="app-main"><h3><a href="{% url 'application_detail' app.pk %}">{{ app.job_title }}</a></h3>
-      <p><b>{{ app.company }}</b>{% if app.location %}<span>{{ app.location }}</span>{% endif %}{% if app.employment_type %}<span>{{ app.get_employment_type_display }}</span>{% endif %}{% if app.salary_range %}<span>{{ app.salary_range }}</span>{% endif %}{% if app.title_missing %}<a href="{% url 'edit_application' app.pk %}">Add the job title</a>{% elif app.from_email %}<span>From email</span>{% endif %}</p></div>
-    <time class="app-date" datetime="{{ app.applied_date|date:"Y-m-d" }}">{{ app.applied_date|date:"M j" }}{% if not by_month %}, {{ app.applied_date|date:"Y" }}{% endif %}</time>
+      <p><b>{{ app.company }}</b>{% if app.location %}<span class="app-more">{{ app.location }}</span>{% endif %}{% if app.employment_type %}<span class="app-more">{{ app.get_employment_type_display }}</span>{% endif %}{% if app.salary_range %}<span class="app-more">{{ app.salary_range }}</span>{% endif %}{% if app.title_missing %}<a href="{% url 'edit_application' app.pk %}">Add the job title</a>{% elif app.from_email %}<span>From email</span>{% endif %}</p></div>
+    <span class="app-cell" title="{{ app.location }}">{{ app.location|default:"–" }}</span><span class="app-cell" title="{{ app.salary_range }}">{{ app.salary_range|default:"–" }}</span><span class="app-cell">{% if app.employment_type %}{{ app.get_employment_type_display }}{% else %}–{% endif %}</span>
+    <span class="app-cell">{% if app.resume %}<a href="{% url 'view_resume' app.pk %}" aria-label="View the resume for {{ app.job_title }}">View</a>{% else %}–{% endif %}</span><span class="app-cell">{{ app.updated_at|date:"M j" }}</span>
+    <time class="app-date" datetime="{{ app.applied_date|date:"Y-m-d" }}">{{ app.applied_date|date:"M j" }}</time>
     <span class="app-status s-{{ app.status }}"><select data-pk="{{ app.pk }}" data-was="{{ app.status }}" aria-label="Status for {{ app.job_title }} at {{ app.company }}">
       {% for value, label in status_choices %}<option value="{{ value }}" {% if app.status == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></span>
     <details class="pop app-menu"><summary class="icon" aria-label="More for {{ app.job_title }}"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></summary>

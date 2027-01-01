@@ -2,7 +2,8 @@
 <div class="tiles">
   <section class="tile" aria-label="Your numbers"><dl class="nums">
     <div><dt>Sent</dt><dd>{{ overview.total }}</dd></div><div><dt>Last 7 days</dt><dd>{{ overview.week }}</dd></div>
-    <div><dt>In progress</dt><dd>{{ overview.active }}</dd></div><div><dt>Replies</dt><dd>{{ overview.rate }}%</dd></div></dl></section>
+    <div><dt>In progress</dt><dd>{{ overview.active }}</dd></div><div><dt>Offers</dt><dd>{{ overview.offers }}</dd></div>
+    <div><dt>Rejected</dt><dd>{{ overview.rejected }}</dd></div><div><dt>Replies</dt><dd>{{ overview.rate }}%</dd></div></dl></section>
   <section class="tile"><div class="tile-head"><h2>Applications sent</h2>
     <div class="seg" role="group" aria-label="Group by"><button type="button" data-scale="day" class="active" aria-pressed="true">Day</button><button type="button" data-scale="week" aria-pressed="false">Week</button><button type="button" data-scale="month" aria-pressed="false">Month</button><button type="button" data-scale="year" aria-pressed="false">Year</button></div></div>
     <div class="chart"><canvas id="sentChart" role="img" aria-label="Bar chart of applications sent over time"></canvas></div></section>

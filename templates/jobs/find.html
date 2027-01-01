@@ -34,7 +34,13 @@
 </form>
 <p class="collecting" id="collecting" role="status" hidden><span></span> <button type="button" class="link" hidden>Show the new jobs</button></p>
 <div class="alert" id="findError" role="alert" hidden></div>
-<section class="frame frame-start" id="start"><div><h2>Search to fill this space</h2><p>Type a skill or job title. You'll only see jobs you can apply to on the company's own page or LinkedIn.</p></div></section>
+<section class="begin" id="start">
+  <div class="panel begin-top"><h2>Find your next job</h2><p>Type a skill or job title above. You'll only see jobs you can apply to on the company's own page or LinkedIn.</p>
+    {% if ideas %}<div class="begin-chips">{% for t in ideas %}<button type="button" class="pill" data-idea="{{ t }}">{{ t }}</button>{% endfor %}</div>{% endif %}</div>
+  <div class="begin-two">
+    {% if recent_saved %}<div class="panel"><div class="panel-head"><h3>Saved to apply to</h3><a href="{% url 'saved_jobs' %}">See all</a></div><div class="chase">{% for j in recent_saved %}<a href="{% url 'saved_jobs' %}?job={{ j.pk }}">{% include 'jobs/_logo.html' with company=j.company size='' %}<div><b>{{ j.job_title }}</b><span>{{ j.company }}{% if j.location %} · {{ j.location }}{% endif %}</span></div></a>{% endfor %}</div></div>{% endif %}
+    {% if recent_apps %}<div class="panel"><div class="panel-head"><h3>Latest applications</h3><a href="{% url 'application_list' %}">See all</a></div><div class="chase">{% for a in recent_apps %}<a href="{% url 'application_detail' a.pk %}">{% include 'jobs/_logo.html' with company=a.company size='' %}<div><b>{{ a.job_title }}</b><span>{{ a.company }} · {{ a.get_status_display }}</span></div></a>{% endfor %}</div></div>{% endif %}
+  </div></section>
 <div class="list-head" id="listHead" hidden><p id="findSummary" role="status"><span id="findCount"></span></p>
       <select id="sortBy" class="sort" aria-label="Sort by"><option value="company">Top companies first</option><option value="match">Best resume match</option><option value="relevant">Most relevant</option><option value="new">Newest</option></select></div>
 <div class="frame" id="frame" hidden>
@@ -128,11 +134,13 @@
     var b = el('button', 'hit'), info = el('span');
     b.type = 'button'; b.dataset.id = job.id;
     b.setAttribute('aria-pressed', state.open === job.id);
-    var foot = el('span', 'hit-foot');
+    var foot = el('span', 'hit-foot'), chips = el('span', 'hit-tags'), co = el('span', 'hit-co', job.company);
     if (isTracked(job)) foot.append(el('b', 'did', 'Applied'));
-    foot.append(el(job.salary_range ? 'b' : 'span', '', job.salary_range || 'Pay not listed'), el('span', '', posted(job)));
-    info.append(el('span', 'hit-title', job.title), el('span', 'hit-co', job.company),
-                el('span', 'hit-sub', [job.location, setting(job), job.platform].filter(Boolean).join(' · ')), foot);
+    foot.append(el('span', '', [posted(job), job.platform].filter(Boolean).join(' · ')));
+    if (job.location) co.append(el('i', '', ' · ' + job.location));
+    if (job.salary_range) chips.append(el('span', 'pay', job.salary_range));
+    [setting(job), job.type_label, experience(job), job.employees ? job.employees.toLocaleString() + ' people' : ''].filter(Boolean).forEach(function(t) { chips.append(el('span', '', t)); });
+    info.append(el('span', 'hit-title', job.title), co, chips, foot);
     b.append(logo(job), info);
     b.addEventListener('click', function() { open(job, true); });
     var box = el('div', 'card'), end = el('div', 'card-end');
@@ -145,7 +153,7 @@
   function mark(job) {
     var on = isKept(job), b = el('button', 'mark'), img = el('img');
     img.src = on ? "{% static 'img/icon-bookmark-on.svg' %}" : "{% static 'img/icon-bookmark.svg' %}";
-    img.width = img.height = 29; img.alt = '';
+    img.width = img.height = 26; img.alt = '';
     b.type = 'button'; b.title = on ? 'Saved. Click to remove' : 'Save for later';
     b.setAttribute('aria-pressed', on); b.setAttribute('aria-label', 'Save ' + job.title + ' at ' + job.company);
     b.append(img); b.addEventListener('click', function() { keep(job, !on); });
@@ -158,7 +166,11 @@
       Object.keys(fields).forEach(function(k) { fd.append(k, fields[k] || ''); });
       return post('{% url "save_job" %}', fd).catch(function() { return { error: 'Could not reach the server.' }; });
     }
-    function show(now) { kept[now ? 'add' : 'delete'](job.link || job.id); remark(job); if (state.open === job.id) open(job); }
+    function show(now) { kept[now ? 'add' : 'delete'](job.link || job.id); 
+      var inside = $('look').contains(document.activeElement);
+      remark(job);
+      if (state.open === job.id) { open(job); if (inside) $('look').querySelector('.mark').focus(); }
+    }
     show(on);
     var data = await send();
     if (data.error) { show(!on); $('findError').textContent = data.error; $('findError').hidden = false; return; }
@@ -292,6 +304,42 @@
     }
     if (job.benefits.length) box.append(list('Benefits', job.benefits, 'perks'));
     if (job.link && !job.partial) { var end = el('div', 'look-end'); end.append(applyLink(job)); box.append(end); }
+    if (job.partial) return box;
+    var both = el('div', 'with-side');
+    both.append(box, side(job));
+    return both;
+  }
+  // What the posting asks for at a glance, and more jobs from the same company.
+  function side(job) {
+    var box = el('aside', 'job-side'), n = job.needs || {}, m = score(job), dl = el('dl', 'side-facts');
+    var asks = m ? m.matched.concat(m.missing) : (n.required || []).concat(n.preferred || []);
+    function part(title, node) { var s = el('section'); s.append(el('h4', '', title), node); box.append(s); }
+    if (asks.length) {
+      var t = el('div', 'tags');
+      asks.slice(0, 18).forEach(function(k) {
+        var have = m && m.matched.includes(k), tag = el('span', 'tag' + (m ? have ? ' yes' : ' no' : ''), k);
+        if (m) tag.title = have ? 'On your resume' : 'Not on your resume';
+        t.append(tag);
+      });
+      part(m ? 'Skills: green is on your resume' : 'Skills they ask for', t);
+    }
+    [['Workplace', setting(job)], ['Education', ['', 'High school', 'Associate', 'Bachelor', 'Master', 'Doctorate'][n.degree || 0]],
+     ['Company size', job.employees ? job.employees.toLocaleString() : ''], ['Posted', job.posted], ['Apply on', job.platform]].forEach(function(f) {
+      if (!f[1]) return;
+      var row = el('div'); row.append(el('dt', '', f[0]), el('dd', '', f[1])); dl.append(row);
+    });
+    if (dl.children.length) part('Details', dl);
+    var others = state.jobs.filter(function(j) { return j.company === job.company && j.id !== job.id; }).slice(0, 5);
+    if (others.length) {
+      var list = el('div', 'side-jobs');
+      others.forEach(function(j) {
+        var b = el('button'); b.type = 'button';
+        b.append(el('b', '', j.title), el('span', '', j.location));
+        b.addEventListener('click', function() { open(j, true); });
+        list.append(b);
+      });
+      part('More at ' + job.company, list);
+    }
     return box;
   }
   function match(job) {
@@ -441,10 +489,7 @@
       el('p', '', [posted(job), setting(job), job.platform && 'On ' + (job.platform === 'Company site' ? 'the company site' : job.platform), job.seen_on && 'We saw a copy on ' + job.seen_on + ', so check it is still open'].filter(Boolean).join(' · ')));
     var done = isTracked(job);
     if (!done) {
-      var later = el('button', 'btn', isKept(job) ? 'Saved' : 'Save');
-      later.type = 'button'; later.setAttribute('aria-pressed', isKept(job));
-      later.addEventListener('click', function() { keep(job, !isKept(job)); });
-      go.append(later);
+      go.append(mark(job));
     }
     var tr = el('button', 'btn', done ? 'Tracked' : 'Track');
     tr.type = 'button'; tr.disabled = done;
@@ -577,6 +622,7 @@
     if (state.jobs.includes(jobs[0])) { store(sessionStorage, RESULTS, state); render(); }
   }
 
+  document.querySelectorAll('[data-idea]').forEach(function(b) { b.addEventListener('click', function() { $('f-keywords').value = b.dataset.idea; form.requestSubmit(); }); });
   $('sortBy').addEventListener('change', function() {
     view.sort = this.value; store(localStorage, VIEW, view);
     // With more matches than are loaded, the new order has to come from the server.
