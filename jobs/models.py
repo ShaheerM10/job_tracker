@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 
 import datetime
 import secrets
-from django.db import models
+from django.db import models, transaction
 from django.contrib.auth.models import User
 
 
@@ -66,16 +66,42 @@ class JobApplication(models.Model):
 
 
 class Resume(models.Model):
-    """The user's current resume: its text gives match scores, and its file is copied to new applications."""
-    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='match_resume')
+    """A resume the user keeps. The main one gives match scores and is attached to new applications."""
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='resumes')
+    is_main = models.BooleanField(default=False)
     filename = models.CharField(max_length=200)
     file = models.FileField(upload_to='current_resumes/', blank=True)
     text = models.TextField()
     years = models.FloatField(blank=True, null=True)
     updated_at = models.DateTimeField(auto_now=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-is_main', '-created_at', '-pk']
+        constraints = [models.UniqueConstraint(fields=['user'], condition=models.Q(is_main=True), name='one_main_resume')]
 
     def __str__(self):
         return f"{self.filename} ({self.user.email})"
+
+    def save(self, *args, **kwargs):
+        """The first resume is the main one."""
+        if not self.is_main and not Resume.objects.filter(user=self.user, is_main=True).exclude(pk=self.pk).exists():
+            self.is_main = True
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def main(cls, user):
+        return cls.objects.filter(user=user, is_main=True).first()
+
+    @property
+    def kind(self):
+        return self.filename.rsplit('.', 1)[-1].upper()[:4]
+
+    def make_main(self):
+        with transaction.atomic():
+            Resume.objects.filter(user=self.user, is_main=True).exclude(pk=self.pk).update(is_main=False)
+            Resume.objects.filter(pk=self.pk).update(is_main=True)
+        self.is_main = True
 
 
 class TailoredResume(models.Model):

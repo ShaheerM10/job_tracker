@@ -1,29 +1,23 @@
 {% extends 'app_base.html' %}
 {% block title %}{{ app.job_title }} at {{ app.company }} | Trackr{% endblock %}
 {% block page_content %}
-<header class="cover s-{{ app.status }}">
-  <div class="cover-top">
-    {% include 'jobs/_logo.html' with company=app.company size='logo-lg' %}
-    <div><h1>{{ app.job_title }}</h1><p>{{ app.company }}{% if app.location %}, {{ app.location }}{% endif %}</p></div>
-    <div class="actions">{% if app.job_link %}<a href="{{ app.job_link }}" target="_blank" rel="noopener noreferrer" class="btn btn-main">Open posting</a>{% endif %}<a href="{% url 'edit_application' app.pk %}" class="btn">Edit</a><a href="{% url 'delete_application' app.pk %}" class="btn">Delete</a></div>
-  </div>
-  {% if app.status == 'rejected' or app.status == 'withdrawn' %}<p><b>{{ app.get_status_display }}</b></p>
-  {% else %}<ol class="steps">{% for s in stages %}<li class="{% if s.done %}done{% endif %}{% if s.now %} now{% endif %}" {% if s.now %}aria-current="step"{% endif %}>{{ s.label }}</li>{% endfor %}</ol>{% endif %}
-</header>
+<section class="job">
+  <header class="look-head-row">{% include 'jobs/_logo.html' with company=app.company size='' %}
+    <div class="look-name"><b>{{ app.company }}</b><h1>{{ app.job_title }}</h1><p>Applied {{ app.applied_date|date:"M j, Y" }}{% if app.updated_at|date:"Ymd" != app.applied_date|date:"Ymd" %} · Changed {{ app.updated_at|date:"M j" }}{% endif %}</p></div>
+    <div class="look-go"><a href="{% url 'delete_application' app.pk %}" class="btn">Delete</a><a href="{% url 'edit_application' app.pk %}" class="btn">Edit</a>{% if app.job_link %}<a href="{{ app.job_link }}" target="_blank" rel="noopener noreferrer" class="btn btn-main">Open posting</a>{% endif %}</div></header>
+  <dl class="strip"><div><dt>Location</dt><dd>{{ app.location|default:"Not listed" }}</dd></div><div><dt>Salary</dt><dd>{{ app.salary_range|default:"Not listed" }}</dd></div><div><dt>Type</dt><dd>{% if app.employment_type %}{{ app.get_employment_type_display }}{% else %}Not listed{% endif %}</dd></div><div><dt>Status</dt><dd>{{ app.get_status_display }}</dd></div></dl>
+  {% if app.status != 'rejected' and app.status != 'withdrawn' %}<ol class="steps">{% for s in stages %}<li class="{% if s.done %}done{% endif %}{% if s.now %} now{% endif %}" {% if s.now %}aria-current="step"{% endif %}>{{ s.label }}</li>{% endfor %}</ol>{% endif %}
+</section>
 <div class="split">
   <section class="panel"><h2>Job description</h2>
     {% if app.description %}{{ app.description|json_script:"desc-raw" }}<div class="prose" id="desc-content"></div>
     {% else %}<p class="muted" style="margin-top:10px">Nothing saved. <a href="{% url 'edit_application' app.pk %}">Paste it in</a> so you still have it when the posting closes.</p>{% endif %}</section>
   <aside class="stack">
     <section class="panel note"><h2>Your notes</h2>{% if app.notes %}{{ app.notes|json_script:"notes-raw" }}<div class="prose" id="notes-content"></div>{% else %}<p style="margin-top:10px"><a href="{% url 'edit_application' app.pk %}">Add a note</a> about the recruiter, dates or questions to ask.</p>{% endif %}</section>
-    <section class="panel"><dl class="facts">
-      <dt>Applied</dt><dd>{{ app.applied_date|date:"M j, Y" }}</dd>
-      {% if app.salary_range %}<dt>Salary</dt><dd>{{ app.salary_range }}</dd>{% endif %}
-      {% if app.employment_type %}<dt>Job type</dt><dd>{{ app.get_employment_type_display }}</dd>{% endif %}
-      <dt>Resume you sent</dt><dd>{% if app.resume %}<a href="{% url 'view_resume' app.pk %}">View</a> or <a href="{% url 'download_resume' app.pk %}">download</a>{% else %}None yet{% endif %}
+    <section class="panel"><h2>Resume you sent</h2>
+        <p style="margin-top:10px">{% if app.resume %}<a href="{% url 'view_resume' app.pk %}">View</a> or <a href="{% url 'download_resume' app.pk %}">download</a>{% else %}None yet{% endif %}</p>
         <form method="post" action="{% url 'replace_resume' app.pk %}" enctype="multipart/form-data" class="swap">{% csrf_token %}
-          <label class="btn btn-sm">{% if app.resume %}Replace it{% else %}Add resume{% endif %}<input type="file" name="resume" class="sr" accept=".pdf,.doc,.docx" onchange="if (this.files.length) this.form.submit()"></label></form></dd>
-      <dt>Last changed</dt><dd>{{ app.updated_at|date:"M j, Y" }}</dd></dl></section>
+          <label class="btn btn-sm">{% if app.resume %}Replace it{% else %}Add resume{% endif %}<input type="file" name="resume" class="sr" accept=".pdf,.doc,.docx" onchange="if (this.files.length) this.form.submit()"></label></form></section>
   </aside>
 </div>
 

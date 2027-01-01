@@ -1,0 +1,34 @@
+{% extends 'app_base.html' %}
+{% block title %}My resumes | Trackr{% endblock %}
+{% block page_content %}
+<div class="page-head"><div><h1>My resumes</h1><p>Your main resume is used for match scores and attached when you track a job.</p></div>
+  <form method="post" enctype="multipart/form-data">{% csrf_token %}<input type="hidden" name="action" value="add">
+    <label class="btn btn-main">Add resume<input type="file" name="file" class="sr" accept=".pdf,.docx,.txt" onchange="if (this.files.length) this.form.submit()"></label></form></div>
+{% if resumes %}
+<div class="frame resumes">
+  <nav class="list" aria-label="Your resumes">
+    {% for r in resumes %}<a class="hit" href="?resume={{ r.pk }}" {% if r == shown %}aria-current="true"{% endif %}>
+      <span class="doc" aria-hidden="true">{{ r.kind }}</span>
+      <span><span class="hit-title">{{ r.filename }}</span><span class="hit-sub">Added {{ r.created_at|date:"M j, Y" }}</span></span>
+      {% if r.is_main %}<b class="main-tag">Main</b>{% endif %}</a>{% endfor %}
+  </nav>
+  <article class="look" aria-label="{{ shown.filename }}">
+    <header class="look-head-row"><div class="look-name"><h2>{{ shown.filename }}</h2><p>{% if shown.is_main %}Your main resume{% else %}Added {{ shown.created_at|date:"M j, Y" }}{% endif %}</p></div>
+      <div class="look-go">
+        <form method="post" onsubmit="return confirm('Remove this resume? Applications you sent it with keep their copy.')">{% csrf_token %}<input type="hidden" name="resume" value="{{ shown.pk }}"><button class="btn" name="action" value="remove">Remove</button></form>
+        {% if there %}<a class="btn" href="{% url 'resume_file' shown.pk %}?download">Download</a>{% endif %}
+        {% if not shown.is_main %}<form method="post">{% csrf_token %}<input type="hidden" name="resume" value="{{ shown.pk }}"><button class="btn btn-main" name="action" value="main">Make main</button></form>{% endif %}
+      </div></header>
+    <div class="resume-facts">
+      <form method="post">{% csrf_token %}<input type="hidden" name="resume" value="{{ shown.pk }}"><input type="hidden" name="action" value="years">
+        <label for="years">Years of experience</label><div><input class="form-input" id="years" name="years" type="number" min="0" max="60" step="any" value="{% if shown.years is not None %}{{ shown.years|floatformat:"-1u" }}{% endif %}" required><button class="btn">Save</button></div></form>
+      <div><span>Skills found</span>{% if skills %}<div class="tags">{% for s in skills %}<span class="tag">{{ s }}</span>{% endfor %}</div>{% else %}<p>None that Trackr knows.</p>{% endif %}</div>
+    </div>
+    {% if there and shown.kind == 'PDF' %}<iframe class="resume-page" src="{% url 'resume_file' shown.pk %}#view=FitH" title="{{ shown.filename }}"></iframe>
+    {% else %}<div class="tab-body job-desc">{{ shown.text }}</div>{% endif %}
+  </article>
+</div>
+{% else %}
+<div class="panel empty"><h2>No resumes yet</h2><p>Add one to see how well each job fits you. You can keep several and choose your main one.</p><p class="small">PDF, DOCX or TXT, up to 5 MB</p></div>
+{% endif %}
+{% endblock %}

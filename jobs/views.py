@@ -227,7 +227,7 @@ def find_jobs(request):
         'dates': job_search.DATES,
         'types': job_search.TYPES,
         'levels': job_search.LEVELS,
-        'resume': Resume.objects.filter(user=request.user).first(),
+        'resumes': [{'pk': r.pk, 'filename': r.filename, 'file': bool(r.file), 'main': r.is_main} for r in Resume.objects.filter(user=request.user)],
         'small_below': company_size.SMALL_BELOW,
         'large_from': company_size.LARGE_FROM,
         'tracked_links': [clean_link(link) for link in links.values_list('job_link', flat=True)],
@@ -237,7 +237,7 @@ def find_jobs(request):
 @login_required
 def find_jobs_search(request):
     try:
-        resume = Resume.objects.filter(user=request.user).first()
+        resume = Resume.main(request.user)
         return JsonResponse(job_search.search(request.GET, request.user.pk, timezone.localdate(), resume))
     except job_search.JobSearchError as e:
         return JsonResponse({'error': str(e)}, status=502)
@@ -266,10 +266,6 @@ def _attach_resume(app, source):
     return True
 
 
-def _resume_json(resume):
-    return {'filename': resume.filename, 'years': resume.years, 'file': bool(resume.file)}
-
-
 @login_required
 def find_jobs_progress(request):
     return JsonResponse(boards.progress())
@@ -293,42 +289,86 @@ def find_jobs_posting(request, pk):
     return JsonResponse({'job': boards.details(job, timezone.localdate())})
 
 
+RESUMES_KEPT = 20
+
+
 @login_required
-@require_POST
-def find_jobs_resume(request):
-    """Upload, remove, or correct the years on the resume used for match scores."""
-    action = request.POST.get('action')
-    if action == 'remove':
-        for old in Resume.objects.filter(user=request.user):
-            old.file.delete(save=False)
-            old.delete()
-        return JsonResponse({'resume': None})
-    if action == 'years':
-        resume = get_object_or_404(Resume, user=request.user)
-        try:
-            years = float(request.POST.get('years', ''))
-        except ValueError:
-            years = -1
-        if not 0 <= years <= 60:
-            return JsonResponse({'error': 'Enter years of experience from 0 to 60.'}, status=400)
-        resume.years = years
-        resume.save()
-    else:
-        upload = request.FILES.get('resume')
+def resumes(request):
+    """The user's resumes: look at them, add more, and pick the main one."""
+    mine = Resume.objects.filter(user=request.user)
+    if request.method == 'POST':
+        action = request.POST.get('action')
+        if action == 'add':
+            shown = _add_resume(request, mine)
+        else:
+            shown = get_object_or_404(mine, pk=request.POST.get('resume') if str(request.POST.get('resume')).isdecimal() else 0)
+            if action == 'main':
+                shown.make_main()
+                messages.success(request, f'{shown.filename} is now your main resume.')
+            elif action == 'years':
+                try:
+                    years = float(request.POST.get('years', ''))
+                except ValueError:
+                    years = -1
+                if 0 <= years <= 60:
+                    shown.years = years
+                    shown.save()
+                    messages.success(request, 'Years of experience saved.')
+                else:
+                    messages.error(request, 'Enter years of experience from 0 to 60.')
+            elif action == 'remove':
+                name, was_main = shown.filename, shown.is_main
+                shown.file.delete(save=False)
+                shown.delete()
+                shown = None
+                if was_main and (following := mine.first()):
+                    following.make_main()
+                messages.success(request, f'{name} was removed. Applications you sent it with keep their copy.')
+        return redirect(reverse('resumes') + (f'?resume={shown.pk}' if shown else ''))
+    kept = list(mine)
+    wanted = request.GET.get('resume', '')
+    shown = next((r for r in kept if str(r.pk) == wanted), kept[0] if kept else None)
+    return render(request, 'jobs/resumes.html', {
+        'resumes': kept, 'shown': shown, 'there': bool(shown and shown.file and shown.file.storage.exists(shown.file.name)),
+        'skills': resume_match.skills(shown.text) if shown else [],
+    })
+
+
+def _add_resume(request, mine):
+    upload = request.FILES.get('file')
+    try:
         if not upload:
-            return JsonResponse({'error': 'Choose a resume file.'}, status=400)
-        try:
-            if upload.size > resume_match.MAX_BYTES:
-                raise resume_match.ResumeError('Use a file under 5 MB.')
-            text = resume_match.extract_text(upload.name, upload.read())
-        except resume_match.ResumeError as e:
-            return JsonResponse({'error': str(e)}, status=400)
-        resume, _ = Resume.objects.update_or_create(user=request.user, defaults={
-            'filename': upload.name[:200], 'text': text, 'years': resume_match.estimate_years(text)})
-        resume.file.delete(save=False)
-        upload.seek(0)
-        resume.file.save(upload.name, upload)
-    return JsonResponse({'resume': _resume_json(resume)})
+            raise resume_match.ResumeError('Choose a resume file.')
+        if upload.size > resume_match.MAX_BYTES:
+            raise resume_match.ResumeError('Use a file under 5 MB.')
+        if mine.count() >= RESUMES_KEPT:
+            raise resume_match.ResumeError(f'You can keep {RESUMES_KEPT} resumes. Remove one first.')
+        text = resume_match.extract_text(upload.name, upload.read())
+    except resume_match.ResumeError as e:
+        messages.error(request, str(e))
+        return None
+    # Years worked don't change with the wording, so keep the figure the user has checked.
+    main = Resume.main(request.user)
+    years = main.years if main and main.years is not None else resume_match.estimate_years(text)
+    added = Resume(user=request.user, filename=upload.name[:200], text=text, years=years)
+    upload.seek(0)
+    added.file.save(upload.name, upload)
+    messages.success(request, f'{added.filename} was added.')
+    return added
+
+
+@login_required
+def resume_file(request, pk):
+    """One of the user's own resumes, to show on the page or download."""
+    resume = get_object_or_404(Resume, pk=pk, user=request.user)
+    if not resume.file or not resume.file.storage.exists(resume.file.name):
+        raise Http404('File not found')
+    is_pdf = resume.file.name.lower().endswith('.pdf')
+    response = FileResponse(resume.file.open('rb'), as_attachment=not is_pdf or 'download' in request.GET, filename=resume.filename,
+                            content_type='application/pdf' if is_pdf else 'application/octet-stream')
+    response['X-Content-Type-Options'] = 'nosniff'
+    response['X-Frame-Options'] = 'SAMEORIGIN'
+    return response
 
 
 def _posted_list(request, key):
@@ -354,7 +394,7 @@ def find_jobs_ats(request):
     if not description:
         return JsonResponse({'error': 'This posting has no description to check against.'}, status=400)
     resume = (TailoredResume.objects.filter(user=request.user, job_key=_job_key(job.get('link'), job.get('id'))).first()
-              or Resume.objects.filter(user=request.user).first())
+              or Resume.main(request.user))
     if not resume:
         return JsonResponse({'error': 'Add your resume first.'}, status=400)
     title, company = str(job.get('title') or '')[:200], str(job.get('company') or '')[:200]
@@ -375,8 +415,8 @@ def find_jobs_ats(request):
 
 
 def _tailored_json(tailored, needs):
-    # Years worked don't change with the wording, so trust the figure on the current resume.
-    current = Resume.objects.filter(user=tailored.user).first()
+    # Years worked don't change with the wording, so trust the figure on the main resume.
+    current = Resume.main(tailored.user)
     years = current.years if current and current.years is not None else resume_match.estimate_years(tailored.text)
     return {'pk': tailored.pk, 'filename': tailored.filename, 'match': resume_match.match(tailored.text, years, needs)}
 
@@ -439,14 +479,15 @@ def find_jobs_track(request):
     if choice == 'tailored':
         source = TailoredResume.objects.filter(user=request.user, job_key=_job_key(request.POST.get('job_link'), request.POST.get('id'))).first()
     elif choice == 'saved':
-        source = Resume.objects.filter(user=request.user).exclude(file='').first()
+        kept = Resume.objects.filter(user=request.user).exclude(file='')
+        source = kept.filter(pk=request.POST['resume_id']).first() if request.POST.get('resume_id', '').isdecimal() else kept.filter(is_main=True).first()
     app = form.save(commit=False)
     app.user = request.user
     app.save()
     attached = upload.name if upload else source.filename if _attach_resume(app, source) else ''
     mail.merge(app)
     note = f'Saved with {attached}.' if attached else (
-        "Saved, but your resume couldn't be attached. Upload it again under Resume added." if choice in ('saved', 'tailored') else 'Saved without a resume.')
+        "Saved, but your resume couldn't be attached. Add it again under My resumes." if choice in ('saved', 'tailored') else 'Saved without a resume.')
     return JsonResponse({'url': reverse('application_detail', args=[app.pk]), 'note': note})
 
 
@@ -534,7 +575,7 @@ def email_connected(request):
 @login_required
 @require_POST
 def find_jobs_match(request):
-    resume = Resume.objects.filter(user=request.user).first()
+    resume = Resume.main(request.user)
     jobs = [j for j in _posted_list(request, 'jobs') if isinstance(j.get('needs'), dict)]
     keys = {_job_key(j.get('link'), j.get('id')): j for j in jobs}
     return JsonResponse({
@@ -558,7 +599,7 @@ def _stored_resume(request):
         tailored = TailoredResume.objects.filter(user=request.user, pk=number).first()
         if tailored:
             return tailored
-    return Resume.objects.filter(user=request.user).exclude(file='').first()
+    return Resume.objects.filter(user=request.user, is_main=True).exclude(file='').first()
 
 
 def _use_saved_if_asked(request, app):
@@ -1314,7 +1355,7 @@ def api_applications(request):
         else:
             key = _job_key(app.job_link)
             _attach_resume(app, TailoredResume.objects.filter(user=user, job_key=key).first()
-                           or Resume.objects.filter(user=user).first())
+                           or Resume.main(user))
 
         mail.merge(app)
         return _json({'ok': True, 'id': app.pk, 'resume': os.path.basename(app.resume.name or ''),

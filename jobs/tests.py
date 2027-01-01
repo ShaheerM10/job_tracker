@@ -196,7 +196,8 @@ class AttachResumeTests(TestCase):
 
     def upload(self, extra=''):
         body = (RESUME + extra).encode()
-        self.client.post(reverse('find_jobs_resume'), {'action': 'upload', 'resume': SimpleUploadedFile('cv.txt', body)})
+        self.client.post(reverse('resumes'), {'action': 'add', 'file': SimpleUploadedFile('cv.txt', body)})
+        Resume.objects.latest('pk').make_main()
         return body
 
     def add(self, **extra):
@@ -208,7 +209,8 @@ class AttachResumeTests(TestCase):
         self.assertContains(self.client.get(reverse('add_application')), 'Attach <b>cv.txt</b>')
         app = self.add(use_saved='1')
         self.upload('second version')
-        self.client.post(reverse('find_jobs_resume'), {'action': 'remove'})
+        for resume in Resume.objects.all():
+            self.client.post(reverse('resumes'), {'action': 'remove', 'resume': resume.pk})
         self.assertEqual(app.resume.read(), first)
         self.assertNotContains(self.client.get(reverse('add_application')), 'name="use_saved"')
 
@@ -327,26 +329,48 @@ class ResumeMatchTests(TestCase):
             z.writestr('word/document.xml', f'<w:document {w}><w:body>{body}</w:body></w:document>')
         return out.getvalue()
 
-    def test_upload_edit_match_remove(self):
-        url = reverse('find_jobs_resume')
-        r = self.client.post(url, {'action': 'upload', 'resume': SimpleUploadedFile('cv.docx', self.docx(RESUME))})
-        self.assertEqual(r.json(), {'resume': {'filename': 'cv.docx', 'years': 3.5, 'file': True}})
-        self.assertEqual(self.client.post(url, {'action': 'years', 'years': '5'}).json()['resume']['years'], 5)
-        self.assertEqual(self.client.post(url, {'action': 'years', 'years': 'nan'}).status_code, 400)
-        body = json.dumps({'jobs': [{'id': 'x', 'needs': {'required': ['Python'], 'years': 5}}]})
-        match = self.client.post(reverse('find_jobs_match'), body, content_type='application/json')
-        self.assertEqual(match.json()['matches']['x']['overall'], 100)
+    def post(self, **data):
+        return self.client.post(reverse('resumes'), data, follow=True)
+
+    def score(self):
+        body = json.dumps({'jobs': [{'id': 'x', 'needs': {'required': ['Python', 'Kubernetes'], 'years': 5}}]})
+        return self.client.post(reverse('find_jobs_match'), body, content_type='application/json').json()['matches']['x']
+
+    def test_keep_several_and_pick_the_main_one(self):
+        with override_settings(MEDIA_ROOT=tempfile.mkdtemp()):
+            page = self.post(action='add', file=SimpleUploadedFile('cv.docx', self.docx(RESUME)))
+            self.assertContains(page, 'cv.docx was added')
+            first = Resume.objects.get()
+            self.assertEqual((first.is_main, first.years), (True, 3.5))
+            self.assertEqual(self.post(action='years', resume=first.pk, years='5').context['shown'].years, 5)
+            self.assertContains(self.post(action='years', resume=first.pk, years='nan'), 'from 0 to 60')
+            self.assertEqual(self.score()['missing'], ['Kubernetes'])
+
+            self.post(action='add', file=SimpleUploadedFile('ops.txt', (RESUME + 'Kubernetes').encode()))
+            second = Resume.objects.latest('pk')
+            self.assertEqual((second.is_main, second.years), (False, 5))
+            self.assertEqual(self.score()['missing'], ['Kubernetes'])  # still scored with the main one
+            self.assertContains(self.post(action='main', resume=second.pk), 'ops.txt is now your main resume')
+            self.assertEqual(self.score()['missing'], [])
+            self.assertEqual(Resume.objects.filter(is_main=True).count(), 1)
+
+            self.assertEqual(self.client.get(reverse('resume_file', args=[second.pk])).status_code, 200)
+            self.post(action='remove', resume=second.pk)
+            self.assertEqual(Resume.main(self.user), first)
+
+    def test_resumes_are_private(self):
+        mine = Resume.objects.create(user=self.user, filename='cv.docx', text='SQL')
         self.client.force_login(User.objects.create_user('b', 'b@example.com', 'pw'))
         self.assertNotContains(self.client.get(reverse('find_jobs')), 'cv.docx')
-        self.client.force_login(self.user)
-        self.client.post(url, {'action': 'remove'})
-        self.assertFalse(Resume.objects.exists())
+        self.assertNotContains(self.client.get(reverse('resumes') + f'?resume={mine.pk}'), 'cv.docx')
+        self.assertEqual(self.client.get(reverse('resume_file', args=[mine.pk])).status_code, 404)
+        for action in ('main', 'remove', 'years'):
+            self.assertEqual(self.post(action=action, resume=mine.pk).status_code, 404)
 
     def test_bad_files(self):
         for name, data in (('cv.doc', b'x'), ('cv.pdf', b'not a pdf'), ('cv.docx', b'nope'), ('cv.txt', b'short')):
-            r = self.client.post(reverse('find_jobs_resume'),
-                                 {'action': 'upload', 'resume': SimpleUploadedFile(name, data)})
-            self.assertEqual(r.status_code, 400, name)
+            self.post(action='add', file=SimpleUploadedFile(name, data))
+        self.assertFalse(Resume.objects.exists())
 
 
 class CompanySizeTests(TestCase):
@@ -1179,6 +1203,11 @@ class TrackTests(TestCase):
         app = JobApplication.objects.get()
         self.assertEqual((data['note'], data['url']), ('Saved with usual.pdf.', reverse('application_detail', args=[app.pk])))
         self.assertEqual((app.job_title, app.company, app.job_link, app.status, self.attached()), ('Data Engineer', 'Tesla', 'https://x.com/1', 'applied', b'usual'))
+
+    def test_another_kept_resume(self):
+        other = Resume.objects.create(user=self.user, filename='other.pdf', text='', file=SimpleUploadedFile('other.pdf', b'other'))
+        self.assertEqual(self.track('saved', resume_id=other.pk).json()['note'], 'Saved with other.pdf.')
+        self.assertEqual(self.attached(), b'other')
 
     def test_new_resume_leaves_the_usual_one(self):
         self.assertEqual(self.track('new', resume=SimpleUploadedFile('new.pdf', b'new')).json()['note'], 'Saved with new.pdf.')

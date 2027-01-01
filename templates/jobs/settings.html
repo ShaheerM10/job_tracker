@@ -1,8 +1,8 @@
 {% extends 'app_base.html' %}
 {% block title %}Settings | Trackr{% endblock %}
 {% block page_content %}
+<div class="page-head"><h1>Settings</h1></div>
 <div class="panel" style="max-width:580px">
-  <div class="page-head"><h1>Settings</h1></div>
   <form method="post">
     {% csrf_token %}
     <label class="label" for="tz-picker">Timezone</label>

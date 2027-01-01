@@ -2,17 +2,29 @@
 {% load static %}
 {% block content %}
 {% with here=request.resolver_match.url_name %}
+<script>
+// A logo on white gets room around it; one with its own background fills the tile.
+document.addEventListener('load', function(e) {
+  var i = e.target, c, d;
+  if (i.tagName !== 'IMG' || !i.closest('.logo')) return;
+  try {
+    c = document.createElement('canvas'); c.width = c.height = 16; c = c.getContext('2d'); c.drawImage(i, 0, 0, 16, 16);
+    d = [[0, 0], [15, 0], [0, 15], [15, 15]].map(function(p) { return c.getImageData(p[0], p[1], 1, 1).data; });
+    i.classList.toggle('on-white', d.every(function(p) { return p[3] < 40 || Math.min(p[0], p[1], p[2]) > 235; }));
+  } catch (x) {}  // a logo from another site can't be read
+}, true);
+</script>
 <header class="bar"><div class="bar-in">
-  <a href="{% url 'dashboard' %}" class="bar-logo"><img src="{% static 'img/logo-ink.png' %}" alt="Trackr"></a>
+  <a href="{% url 'dashboard' %}" class="bar-logo"><img src="{% static 'img/logo-color.png' %}" alt="Trackr"></a>
   <nav class="nav" aria-label="Main">
-      <a href="{% url 'dashboard' %}" {% if here == 'dashboard' %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h4v14H4zM10 5h4v9h-4zM16 5h4v11h-4z"/></svg>Dashboard</a>
-      <a href="{% url 'find_jobs' %}" {% if here == 'find_jobs' %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>Find jobs</a>
-      <a href="{% url 'application_list' %}" {% if here == 'application_list' %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Applications</a>
+      <a href="{% url 'dashboard' %}" {% if here == 'dashboard' %}aria-current="page"{% endif %}>Dashboard</a>
+      <a href="{% url 'find_jobs' %}" {% if here == 'find_jobs' %}aria-current="page"{% endif %}>Find jobs</a>
+      <a href="{% url 'application_list' %}" {% if here == 'application_list' %}aria-current="page"{% endif %}>Applications</a>
     </nav>
   <div class="bar-end">
     <a href="{% url 'add_application' %}" class="btn btn-sm"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add application</a>
     <details class="pop me"><summary aria-label="Account"><span class="face">{% firstof user.first_name.0 user.email.0 user.username.0 as initial %}{{ initial|upper }}</span></summary>
-      <div class="pop-box"><b>{{ user.get_full_name|default:user.email }}</b><a href="{% url 'email_tracking' %}">Email tracking</a><a href="{% url 'user_settings' %}">Settings</a><a href="{% url 'logout' %}">Sign out</a></div></details>
+      <div class="pop-box"><b>{{ user.get_full_name|default:user.email }}</b><a href="{% url 'resumes' %}">My resumes</a><a href="{% url 'email_tracking' %}">Email tracking</a><a href="{% url 'user_settings' %}">Settings</a><a href="{% url 'logout' %}">Sign out</a></div></details>
   </div>
 </div></header>
 <main class="page {% block page_class %}{% endblock %}">{% block page_content %}{% endblock %}</main>

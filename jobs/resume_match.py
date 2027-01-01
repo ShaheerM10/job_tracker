@@ -203,6 +203,11 @@ def highest_degree(text):
 
 
 # ── Scoring ──────────────────────────────────────────────────
+def skills(text):
+    """The skills Trackr finds in a resume."""
+    return [name for name, finders in SKILL_FINDERS if any(f.search(text) for _, f in finders)]
+
+
 def match(text, years, needs):
     """Compare a resume with job_needs(). Scores are 0-100, or None when the job doesn't say."""
     def has(skill):

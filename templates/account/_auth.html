@@ -2,7 +2,7 @@
 {% load static socialaccount %}
 {% block content %}
 <main class="auth"><div class="auth-form">
-  <a href="{% url 'landing' %}" class="auth-logo"><img src="{% static 'img/logo-ink.png' %}" alt="Trackr"></a>
+  <a href="{% url 'landing' %}" class="auth-logo"><img src="{% static 'img/logo-color.png' %}" alt="Trackr"></a>
   <div class="auth-body"><h1>{% block heading %}{% endblock %}</h1>
   {% get_providers as socialaccount_providers %}
   {% if socialaccount_providers %}

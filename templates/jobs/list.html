@@ -2,12 +2,10 @@
 {% block title %}Applications | Trackr{% endblock %}
 {% block page_content %}
 <div class="page-head"><h1>Applications</h1><a class="tools-link" href="{% url 'email_tracking' %}">{% if mail_questions %}{{ mail_questions }} email{{ mail_questions|pluralize }} to check{% else %}Email tracking{% endif %}</a></div>
-<form method="get" class="list-tools" id="listTools">
-  <div class="search" role="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
-    <input type="search" name="search" class="form-input" aria-label="Search job, company or location" placeholder="Search job, company or location" value="{{ search }}"></div>
-  <select name="status" class="form-select" aria-label="Status">{% for value, label, n in filters %}<option value="{{ value }}" {% if current_status == value %}selected{% endif %}>{{ label }} ({{ n }})</option>{% endfor %}</select>
-  <select name="sort" class="form-select" aria-label="Sort by">{% for value, label in sorts %}<option value="{{ value }}" {% if sort == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
-  <noscript><button class="btn">Show</button></noscript>
+<form method="get" class="filters" id="listTools">
+  <div class="query" role="search"><input type="search" name="search" aria-label="Search job, company or location" placeholder="Search your applications…" value="{{ search }}"><button id="findBtn" aria-label="Search" title="Search"></button></div>
+  <div class="filter-set"><select name="status" class="pill{% if current_status %} on{% endif %}" aria-label="Status">{% for value, label, n in filters %}<option value="{{ value }}" {% if current_status == value %}selected{% endif %}>{{ label }} ({{ n }})</option>{% endfor %}</select>
+  <select name="sort" class="pill" aria-label="Sort by">{% for value, label in sorts %}<option value="{{ value }}" {% if sort == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
 </form>
 {% if apps %}
 {% csrf_token %}

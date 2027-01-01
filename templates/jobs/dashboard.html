@@ -17,7 +17,7 @@
     <div class="tile-week-in"><span class="tile-num">{{ last7_count }}</span>
       <div class="bars" aria-hidden="true">{% for d in week %}<span {% if not d.count %}class="none"{% endif %}><i style="height:{{ d.height }}%"></i>{{ d.day }}</span>{% endfor %}</div></div></section>
   <section class="tile tile-chase"><h2>Time to follow up</h2>
-    {% if quiet %}<div class="chase">{% for q in quiet %}<a href="{% url 'application_detail' q.app.pk %}">{% include 'jobs/_logo.html' with company=q.app.company size='logo-sm' %}<div><b>{{ q.app.company }}</b><span>No reply in {{ q.days }} days</span></div></a>{% endfor %}</div>
+    {% if quiet %}<div class="chase">{% for q in quiet %}<a href="{% url 'application_detail' q.app.pk %}">{% include 'jobs/_logo.html' with company=q.app.company size='' %}<div><b>{{ q.app.company }}</b><span>No reply in {{ q.days }} days</span></div></a>{% endfor %}</div>
     {% else %}<p style="margin-top:10px">Nobody has kept you waiting more than two weeks.</p>{% endif %}</section>
 </div>
 <section class="panel">
@@ -37,18 +37,18 @@ let chart = null;
 function draw(scale) {
   const { labels, data } = scaleData[scale];
   if (chart) chart.destroy();
-  Chart.defaults.font.family = 'Figtree, sans-serif';
+  Chart.defaults.font.family = 'Inter, sans-serif';
   Chart.defaults.font.size = 13;
-  Chart.defaults.color = '#5A645F';
+  Chart.defaults.color = '#565D67';
   chart = new Chart(document.getElementById('sentChart'), {
     type: 'bar',
-    data: { labels, datasets: [{ data, backgroundColor: '#1D4B3C', hoverBackgroundColor: '#14352A', borderRadius: 4, maxBarThickness: 44 }] },
+    data: { labels, datasets: [{ data, backgroundColor: '#1F7389', hoverBackgroundColor: '#0D2228', borderRadius: 4, maxBarThickness: 44 }] },
     options: {
       responsive: true, maintainAspectRatio: false, animation: false,
-      plugins: { legend: { display: false }, tooltip: { backgroundColor: '#14352A', displayColors: false, cornerRadius: 6, padding: 10 } },
+      plugins: { legend: { display: false }, tooltip: { backgroundColor: '#0D2228', displayColors: false, cornerRadius: 6, padding: 10 } },
       scales: {
         x: { ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 8 }, grid: { display: false }, border: { display: false } },
-        y: { ticks: { precision: 0, maxTicksLimit: 5 }, grid: { color: '#E6EAE7' }, border: { display: false }, beginAtZero: true }
+        y: { ticks: { precision: 0, maxTicksLimit: 5 }, grid: { color: '#E3EDF1' }, border: { display: false }, beginAtZero: true }
       }
     }
   });
